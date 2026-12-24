@@ -35,7 +35,9 @@
           rust
           pkgs.jq # For compare-benchmarks.sh.
           pkgs.pkg-config
-          pkgs.cmake # Builds libFLAC.
+          pkgs.cmake # Builds libFLAC, libaom and libavif.
+          pkgs.nasm # Both for libaom.
+          pkgs.perl
           pkgs.rustPlatform.bindgenHook # Finds libclang, for libopusenc's bindings.
         ];
 
