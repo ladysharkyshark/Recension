@@ -1,21 +1,27 @@
 //! Clicks around in the real window, without showing it.
 
 use std::fs;
+use std::io::Cursor;
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
 
 use gpui_kit::base::Root;
 use gpui_kit::component::table::TableState;
-use gpui_kit::test::TestWindowExt;
-use gpui_kit::{App, AppContext, Context, Entity, TestAppContext, Window, WindowHandle, px, size};
+use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
+use gpui_kit::{
+    App, AppContext, Context, Entity, MouseButton, Role, TestAppContext, Window, WindowHandle, px,
+    size,
+};
+use image::{ImageFormat, Rgb, RgbImage};
 use recension_engine::Engine;
 use recension_engine::config::{Config, FirstPage, Theme};
+use recension_engine::core::library::AlbumOrder;
 use recension_engine::scan::Options;
 use recension_testkit::flac::Flac;
 use tempfile::TempDir;
 
-use crate::details::Selected;
+use crate::info::Selected;
 use crate::main_window::MainWindow;
 use crate::rows::Rows;
 
@@ -121,6 +127,37 @@ impl<'a> Tester<'a> {
         self.with(|window, cx| window.click(id, cx));
     }
 
+    /// Clicks on a page in the sidebar.
+    fn go_to(&mut self, page: &str) {
+        self.with(|window, cx| {
+            let items = window.find_all_by_role(Role::TreeItem);
+            let item = items.iter().find(|item| item.label() == Some(page));
+            let center = item.expect("a page").bounds().center();
+            window.pointer_down(center, MouseButton::Left, cx);
+            window.pointer_up(center, MouseButton::Left, cx);
+        });
+    }
+
+    /// The albums on the shelf that are in sight.
+    fn shelf(&mut self) -> Vec<String> {
+        self.with(|window, _| {
+            let albums = (0..100_usize).filter_map(|index| window.try_find(("album", index)));
+            let mut albums: Vec<_> = albums.collect();
+            albums.sort_by(|a, b| {
+                let key = |origin: gpui_kit::Point<gpui_kit::Pixels>| {
+                    (f32::from(origin.y) as i32, f32::from(origin.x) as i32)
+                };
+                key(a.bounds().origin).cmp(&key(b.bounds().origin))
+            });
+            let titles = albums.iter().map(|album| album.label().unwrap_or_default());
+            titles.map(str::to_owned).collect()
+        })
+    }
+
+    fn has(&mut self, id: &'static str) -> bool {
+        self.with(|window, _| window.try_find(id).is_some())
+    }
+
     fn label(&mut self, id: &'static str) -> String {
         self.with(|window, _| window.find(id).label().unwrap_or_default().to_owned())
     }
@@ -170,8 +207,8 @@ fn scanned() -> Setup {
     setup
 }
 
-const HOMOGENIC: &str = "Björk, Homogenic, 2";
-const DUMMY: &str = "Portishead, Dummy, 1, no cover, no lyrics";
+const HOMOGENIC: &str = "Homogenic, Björk, 2, FLAC 16/44.1";
+const DUMMY: &str = "Dummy, Portishead, 1, FLAC 16/44.1, no cover, no lyrics";
 
 #[gpui_kit::test]
 fn lists_albums_tracks_and_unreadable_files(cx: &mut TestAppContext) {
@@ -180,17 +217,17 @@ fn lists_albums_tracks_and_unreadable_files(cx: &mut TestAppContext) {
     assert_eq!(tester.rows(), [HOMOGENIC, DUMMY]);
     assert_eq!(tester.label("shown"), "2 albums");
 
-    tester.click("tracks");
+    tester.go_to("Tracks");
     assert_eq!(tester.rows().len(), 3);
     assert_eq!(tester.rows()[0], "Björk, Homogenic, Hunter, 0:01");
 
     // Clicking it again changes nothing.
-    tester.click("tracks");
+    tester.go_to("Tracks");
     assert_eq!(tester.label("shown"), "3 tracks");
 
-    tester.click("unreadable");
+    tester.go_to("Unreadable");
     assert_eq!(tester.rows(), ["broken.flac, not a supported audio file"]);
-    tester.click("albums");
+    tester.go_to("Albums");
     assert_eq!(tester.rows(), [HOMOGENIC, DUMMY]);
 }
 
@@ -198,7 +235,7 @@ fn lists_albums_tracks_and_unreadable_files(cx: &mut TestAppContext) {
 fn combines_search_and_problems(cx: &mut TestAppContext) {
     let setup = scanned();
     let mut tester = Tester::open(&setup.engine, cx);
-    tester.click("lyrics");
+    tester.go_to("Lyrics");
     assert_eq!(tester.rows(), [DUMMY]);
 
     // The search box has the focus from the start.
@@ -207,7 +244,7 @@ fn combines_search_and_problems(cx: &mut TestAppContext) {
         window.input("bjork", cx);
     });
     assert_eq!(tester.rows(), [""; 0]);
-    tester.click("lyrics");
+    tester.go_to("Albums");
     assert_eq!(tester.rows(), [HOMOGENIC]);
 }
 
@@ -222,7 +259,7 @@ fn shows_details(cx: &mut TestAppContext) {
     tester.click("show-album");
     assert_eq!(tester.selected(), Some(Selected::Album(0)));
 
-    tester.click("unreadable");
+    tester.go_to("Unreadable");
     tester.select_row(0);
     assert_eq!(tester.selected(), Some(Selected::Unreadable(0)));
 }
@@ -277,4 +314,122 @@ fn a_failed_scan_keeps_the_library(cx: &mut TestAppContext) {
             .starts_with("couldn't read the library's folder")
     );
     assert_eq!(tester.rows(), [HOMOGENIC, DUMMY]);
+}
+
+#[gpui_kit::test]
+fn the_shelf_shows_the_same_albums_as_the_table(cx: &mut TestAppContext) {
+    let setup = scanned();
+    let mut tester = Tester::open(&setup.engine, cx);
+    assert_eq!(tester.shelf(), ["Homogenic", "Dummy"]);
+
+    tester.click("table-view");
+    assert_eq!(tester.shelf(), [""; 0]);
+    tester.select_row(1);
+    assert_eq!(tester.selected(), Some(Selected::Album(1)));
+
+    // The table marks what the shelf had selected.
+    tester.click("shelf-view");
+    tester.with(|window, cx| window.click(("album", 0_usize), cx));
+    tester.click("table-view");
+    let table = tester.table();
+    assert_eq!(tester.cx.read(|cx| table.read(cx).selected_row()), Some(0));
+    tester.select_row(1);
+
+    tester.click("shelf-view");
+    // Clicking it again changes nothing.
+    tester.click("shelf-view");
+    assert_eq!(tester.shelf(), ["Homogenic", "Dummy"]);
+    assert_eq!(tester.selected(), Some(Selected::Album(1)));
+}
+
+#[gpui_kit::test]
+fn albums_can_be_sorted(cx: &mut TestAppContext) {
+    let setup = scanned();
+    let mut tester = Tester::open(&setup.engine, cx);
+    let view = tester.view.clone();
+    tester.with(|_, cx| view.update(cx, |view, cx| view.sort(AlbumOrder::Title, cx)));
+    assert_eq!(tester.shelf(), ["Dummy", "Homogenic"]);
+    assert_eq!(tester.rows(), [DUMMY, HOMOGENIC]);
+    // The positions in the library stay the same.
+    tester.with(|window, cx| window.click(("album", 1_usize), cx));
+    assert_eq!(tester.selected(), Some(Selected::Album(1)));
+}
+
+#[gpui_kit::test]
+fn the_shelf_follows_the_arrow_keys(cx: &mut TestAppContext) {
+    let setup = setup();
+    let music = setup.folder.path().join("music");
+    for number in 0..20 {
+        let title = format!("Album {number:02}");
+        write(
+            &music.join(&title).join("1.flac"),
+            &song("Aphex Twin", &title, "Song"),
+        );
+    }
+    setup.engine.scan(Options::default()).finish().unwrap();
+    let mut tester = Tester::open(&setup.engine, cx);
+    // 1280 pixels, without the sidebar, the page on the right and the margins,
+    // fit four covers of 140 and the gaps between them.
+    tester.with(|window, cx| window.click(("album", 0_usize), cx));
+    let mut press = |key: &'static str| {
+        tester.with(|window, cx| window.press(key, cx));
+        tester.selected()
+    };
+    assert_eq!(press("right"), Some(Selected::Album(1)));
+    assert_eq!(press("down"), Some(Selected::Album(5)));
+    assert_eq!(press("left"), Some(Selected::Album(4)));
+    assert_eq!(press("up"), Some(Selected::Album(0)));
+    assert_eq!(press("up"), Some(Selected::Album(0)));
+    assert_eq!(press("left"), Some(Selected::Album(0)));
+    assert_eq!(press("end"), Some(Selected::Album(21)));
+    assert_eq!(press("down"), Some(Selected::Album(21)));
+    assert!(tester.shelf().contains(&"Dummy".to_owned()));
+    assert!(!tester.shelf().contains(&"Album 00".to_owned()));
+}
+
+#[gpui_kit::test]
+fn loads_covers(cx: &mut TestAppContext) {
+    let setup = setup();
+    let mut png = Vec::new();
+    RgbImage::from_pixel(600, 600, Rgb([200, 30, 30]))
+        .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
+        .unwrap();
+    let music = setup.folder.path().join("music");
+    write(&music.join("Homogenic/cover.jpg"), &png);
+    setup.engine.scan(Options::default()).finish().unwrap();
+    let mut tester = Tester::open(&setup.engine, cx);
+    tester.shelf();
+    let ready = |tester: &mut Tester| {
+        tester
+            .cx
+            .read(|cx| tester.view.read(cx).covers.read(cx).ready())
+    };
+    assert_eq!(ready(&mut tester), 1);
+    // The page on the right needs a larger one.
+    tester.with(|window, cx| window.click(("album", 0_usize), cx));
+    tester.shelf();
+    assert_eq!(ready(&mut tester), 2);
+}
+
+#[gpui_kit::test]
+fn the_info_page_has_tabs(cx: &mut TestAppContext) {
+    let setup = scanned();
+    let mut tester = Tester::open(&setup.engine, cx);
+    assert!(!tester.has("heading"));
+    tester.with(|window, cx| window.click(("album", 0_usize), cx));
+    let has_track = |tester: &mut Tester| {
+        tester.with(|window, _| window.try_find(("album-track", 0_usize)).is_some())
+    };
+    assert!(has_track(&mut tester));
+    tester.click("Tags");
+    assert!(!has_track(&mut tester));
+    tester.click("Files");
+    assert!(!has_track(&mut tester));
+    tester.click("Tracks");
+    assert!(has_track(&mut tester));
+
+    // A track has no list of tracks.
+    tester.with(|window, cx| window.click(("album-track", 0_usize), cx));
+    assert!(!tester.has("Tracks"));
+    assert!(tester.has("Tags"));
 }

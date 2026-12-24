@@ -6110,6 +6110,7 @@ name = "recension-gui"
 version = "0.0.0"
 dependencies = [
  "gpui-kit",
+ "image",
  "recension-engine",
  "recension-testkit",
  "tempfile",
@@ -6138,6 +6139,9 @@ dependencies = [
 [[package]]
 name = "recension-testkit"
 version = "0.0.0"
+dependencies = [
+ "image",
+]
 
 [[package]]
 name = "redox_syscall"

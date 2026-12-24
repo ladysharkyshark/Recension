@@ -1,15 +1,16 @@
 //! Which tracks form an album, and which ones match a search.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use crate::file::{FileKind, is_cover, is_disc_folder};
 use crate::problem::{LyricsFiles, Problem, ProblemKind, check_track};
-use crate::tags::Key;
+use crate::tags::{Entry, Key};
 use crate::text::fold;
-use crate::track::Track;
+use crate::track::{Audio, Track};
 
 /// Everything in a music library, sorted and checked.
 ///
@@ -86,6 +87,18 @@ pub struct Artist {
     pub albums: Vec<usize>,
     /// Tracks, as positions in [`Library::tracks`]. Never empty.
     pub tracks: Vec<usize>,
+}
+
+/// How to sort albums.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AlbumOrder {
+    /// By artist, then year. This is the order of [`Library::albums`].
+    #[default]
+    Artist,
+    /// By title.
+    Title,
+    /// By year, with the newest first.
+    Year,
 }
 
 /// What to look for.
@@ -283,6 +296,94 @@ impl Library {
         files
             .chain(embedded.map(|track| CoverSource::Embedded(track.track.path.clone())))
             .collect()
+    }
+
+    /// Sorts positions in [`albums`](Self::albums).
+    pub fn sort_albums(&self, positions: &mut [usize], order: AlbumOrder) {
+        let album = |position: usize| &self.albums[position];
+        match order {
+            AlbumOrder::Artist => positions.sort_unstable(),
+            AlbumOrder::Title => positions.sort_by_cached_key(|&position| {
+                let title = album(position).title.as_deref();
+                (MissingLast(title.map(fold)), position)
+            }),
+            AlbumOrder::Year => positions.sort_unstable_by_key(|&position| {
+                (MissingLast(album(position).year.map(Reverse)), position)
+            }),
+        }
+    }
+
+    /// How long an album is.
+    #[must_use]
+    pub fn duration(&self, album: &Album) -> Duration {
+        let tracks = &self.tracks[album.tracks.clone()];
+        tracks.iter().map(|track| track.track.audio.duration).sum()
+    }
+
+    /// The audio of an album's first track, if all the others have the same codec,
+    /// sample rate and bit depth.
+    #[must_use]
+    pub fn shared_format(&self, album: &Album) -> Option<&Audio> {
+        let format = |audio: &Audio| (audio.codec, audio.sample_rate, audio.bit_depth);
+        let mut audio = self.tracks[album.tracks.clone()]
+            .iter()
+            .map(|track| &track.track.audio);
+        let first = audio.next()?;
+        audio
+            .all(|other| format(other) == format(first))
+            .then_some(first)
+    }
+
+    /// The tags of an album's tracks, as names and values. There's no value if
+    /// the tracks don't all have the same one. Several values are on their own
+    /// lines.
+    #[must_use]
+    pub fn shared_tags(&self, album: &Album) -> Vec<(String, Option<String>)> {
+        let mut shared: Vec<(String, Option<String>)> = Vec::new();
+        for (index, track) in self.tracks[album.tracks.clone()].iter().enumerate() {
+            let mut tags: Vec<(String, String)> = Vec::new();
+            for entry in track.track.tags.entries() {
+                let Entry::Field { name, value } = entry else {
+                    continue;
+                };
+                let name = name.to_ascii_uppercase();
+                match tags.iter_mut().find(|(known, _)| *known == name) {
+                    Some((_, values)) => {
+                        values.push('\n');
+                        values.push_str(value);
+                    }
+                    None => tags.push((name, value.clone())),
+                }
+            }
+            for (name, value) in &mut shared {
+                let own = tags.iter().position(|(known, _)| known == name);
+                let own = own.map(|position| tags.remove(position).1);
+                if own != *value {
+                    *value = None;
+                }
+            }
+            // Whatever is left wasn't in any of the earlier tracks.
+            let new = tags.into_iter();
+            shared.extend(new.map(|(name, value)| (name, (index == 0).then_some(value))));
+        }
+        shared
+    }
+
+    /// The kinds of problems that an album has, and how many of its tracks have
+    /// each. A problem with the album counts for all of them.
+    #[must_use]
+    pub fn problem_kinds(&self, album: &Album) -> Vec<(ProblemKind, usize)> {
+        let tracks = &self.tracks[album.tracks.clone()];
+        let affected = |&kind: &ProblemKind| {
+            let count = if has_kind(&album.problems, kind) {
+                tracks.len()
+            } else {
+                let has_it = |track: &&LibraryTrack| has_kind(&track.problems, kind);
+                tracks.iter().filter(has_it).count()
+            };
+            (count > 0).then_some((kind, count))
+        };
+        ProblemKind::ALL.iter().filter_map(affected).collect()
     }
 
     /// The problems of an album and its tracks as text, like `no cover, no

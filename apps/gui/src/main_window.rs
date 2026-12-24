@@ -4,25 +4,31 @@ use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants, Toggle, ToggleGroup, ToggleVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme, Sizable, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size, StyledExt, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Context, Decorations, Entity, SharedString, Subscription, TestSupportExt, Window,
     div, px,
 };
-use recension_engine::core::library::{Filter, Library};
+use recension_engine::core::library::{AlbumOrder, Filter, Library};
 use recension_engine::core::problem::ProblemKind;
 use recension_engine::core::text::count;
+use recension_engine::covers::Covers;
 use recension_engine::scan::{Event, Options};
 use recension_engine::{Engine, Error, RunningScan};
 
-use crate::details::{self, Selected};
+use crate::covers::CoverStore;
+use crate::info::{self, Selected, Tab};
 use crate::rows::{Kind, Rows};
+use crate::shelf::Shelf;
+use crate::sidebar::{Page, thousands};
 use crate::{Scan, Search};
 
 /// How often to look at what a scan is doing.
@@ -31,22 +37,29 @@ const POLL: Duration = Duration::from_millis(100);
 /// How many warnings to show after a scan.
 const MOST_WARNINGS: usize = 5;
 
-/// The table, its filters, and details about one thing in it.
+/// A sidebar, a page with a list, and details about one thing in it.
 pub struct MainWindow {
     engine: Engine,
-    library: Arc<Library>,
+    pub library: Arc<Library>,
     /// How often each problem occurs, in the order of [`ProblemKind::ALL`].
-    counts: [usize; ProblemKind::ALL.len()],
-    /// Whether to list tracks instead of albums.
-    shows_tracks: bool,
-    problem: Option<ProblemKind>,
+    pub counts: [usize; ProblemKind::ALL.len()],
+    pub page: Page,
+    /// Whether to show albums as a table instead of covers.
+    shows_table: bool,
+    order: AlbumOrder,
     search: Entity<InputState>,
+    /// What the shelf shows, as positions in the library.
+    pub albums: Vec<usize>,
+    pub shelf: Shelf,
     table: Entity<TableState<Rows>>,
-    selected: Option<Selected>,
+    pub covers: Entity<CoverStore>,
+    pub selected: Option<Selected>,
+    /// What to show about it.
+    pub tab: Tab,
     is_loading: bool,
     scan: Option<CurrentScan>,
     message: Option<Message>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 struct CurrentScan {
@@ -65,7 +78,12 @@ impl MainWindow {
     pub fn new(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         search.update(cx, |search, cx| search.focus(window, cx));
-        let table = cx.new(|cx| TableState::new(Rows::default(), window, cx).col_selectable(false));
+        let covers = cx.new(|_| CoverStore::default());
+        let rows = Rows {
+            covers: Some(covers.clone()),
+            ..Rows::default()
+        };
+        let table = cx.new(|cx| TableState::new(rows, window, cx).col_selectable(false));
         let subscriptions = [
             cx.subscribe(&search, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -73,16 +91,25 @@ impl MainWindow {
                 }
             }),
             cx.subscribe(&table, Self::on_table_event),
+            cx.observe(&covers, |this, _, cx| {
+                this.table.update(cx, |_, cx| cx.notify());
+                cx.notify();
+            }),
         ];
         let mut this = Self {
             engine,
             library: Arc::default(),
             counts: Default::default(),
-            shows_tracks: false,
-            problem: None,
+            page: Page::default(),
+            shows_table: false,
+            order: AlbumOrder::default(),
             search,
+            albums: Vec::new(),
+            shelf: Shelf::new(cx),
             table,
+            covers,
             selected: None,
+            tab: Tab::default(),
             is_loading: false,
             scan: None,
             message: None,
@@ -96,6 +123,21 @@ impl MainWindow {
     pub fn select(&mut self, selected: Selected, cx: &mut Context<Self>) {
         self.selected = Some(selected);
         cx.notify();
+    }
+
+    /// The selected album, or the one that the selected track is on.
+    pub fn selected_album(&self) -> Option<usize> {
+        match self.selected? {
+            Selected::Album(position) => Some(position),
+            Selected::Track(position) => Some(self.library.tracks()[position].album),
+            Selected::Unreadable(_) => None,
+        }
+    }
+
+    /// Goes to another page.
+    pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        self.page = page;
+        self.update_rows(cx);
     }
 
     fn on_table_event(
@@ -126,25 +168,42 @@ impl MainWindow {
     }
 
     const fn row_kind(&self) -> Kind {
-        match self.problem {
-            Some(ProblemKind::Unreadable) => Kind::Unreadable,
-            _ if self.shows_tracks => Kind::Track,
-            _ => Kind::Album,
+        match self.page {
+            Page::Tracks => Kind::Track,
+            Page::ToFix(ProblemKind::Unreadable) => Kind::Unreadable,
+            Page::Albums | Page::ToFix(_) => Kind::Album,
         }
     }
 
-    /// Puts whatever matches the filters into the table.
+    const fn shows_shelf(&self) -> bool {
+        matches!(self.page, Page::Albums) && !self.shows_table
+    }
+
+    /// Finds whatever matches the page and the search.
     fn update_rows(&mut self, cx: &mut Context<Self>) {
-        let found = self.library.find(Filter {
+        let mut found = self.library.find(Filter {
             text: &self.search.read(cx).value(),
-            problem: self.problem,
+            problem: match self.page {
+                Page::ToFix(kind) => Some(kind),
+                Page::Albums | Page::Tracks => None,
+            },
         });
+        self.library.sort_albums(&mut found.albums, self.order);
+        self.albums.clone_from(&found.albums);
         let kind = self.row_kind();
         let positions = match kind {
             Kind::Album => found.albums,
             Kind::Track => found.tracks,
             Kind::Unreadable => found.unreadable,
         };
+        let selected = match (self.selected, kind) {
+            (Some(Selected::Album(position)), Kind::Album)
+            | (Some(Selected::Track(position)), Kind::Track)
+            | (Some(Selected::Unreadable(position)), Kind::Unreadable) => Some(position),
+            _ => None,
+        };
+        let selected = positions.iter().position(|&at| Some(at) == selected);
+        self.shelf.show(selected.unwrap_or(0));
         let library = Arc::clone(&self.library);
         self.table.update(cx, |table, cx| {
             let rows = table.delegate_mut();
@@ -157,24 +216,19 @@ impl MainWindow {
                 table.clear_selection(cx);
             }
             table.refresh(cx);
+            if let Some(row) = selected {
+                table.set_selected_row(row, cx);
+            }
             if !table.delegate().positions.is_empty() {
-                table.scroll_to_row(0, cx);
+                table.scroll_to_row(selected.unwrap_or(0), cx);
             }
             cx.notify();
         });
         cx.notify();
     }
 
-    fn show_tracks(&mut self, shows_tracks: bool, cx: &mut Context<Self>) {
-        self.shows_tracks = shows_tracks;
-        if self.problem == Some(ProblemKind::Unreadable) {
-            self.problem = None;
-        }
-        self.update_rows(cx);
-    }
-
-    fn filter_problem(&mut self, problem: Option<ProblemKind>, cx: &mut Context<Self>) {
-        self.problem = problem;
+    pub fn sort(&mut self, order: AlbumOrder, cx: &mut Context<Self>) {
+        self.order = order;
         self.update_rows(cx);
     }
 
@@ -182,7 +236,7 @@ impl MainWindow {
     fn load(&mut self, cx: &mut Context<Self>) {
         self.is_loading = true;
         let engine = self.engine.clone();
-        let library = cx.background_spawn(async move { engine.library() });
+        let library = cx.background_spawn(async move { Ok((engine.library()?, engine.covers()?)) });
         cx.spawn(async move |this, cx| {
             let library = library.await;
             // If the window is gone, nobody needs it.
@@ -192,15 +246,18 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn on_loaded(&mut self, library: Result<Library, Error>, cx: &mut Context<Self>) {
+    fn on_loaded(&mut self, loaded: Result<(Library, Covers), Error>, cx: &mut Context<Self>) {
         self.is_loading = false;
-        match library {
-            Ok(library) => {
+        match loaded {
+            Ok((library, covers)) => {
                 self.selected = self
                     .selected
                     .and_then(|selected| find_again(selected, &self.library, &library));
                 self.counts = ProblemKind::ALL.map(|kind| library.count(kind));
                 self.library = Arc::new(library);
+                self.covers.update(cx, |store, cx| {
+                    store.set_library(Arc::clone(&self.library), Arc::new(covers), cx);
+                });
                 self.update_rows(cx);
             }
             Err(error) => self.message = Some(Message::error(&error)),
@@ -262,75 +319,100 @@ impl MainWindow {
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let kind = self.row_kind();
         h_flex()
-            .p_2()
-            .gap_2()
-            .child(
-                ToggleGroup::new("kind")
-                    .segmented()
-                    .outline()
-                    .single()
-                    .child(
-                        Toggle::new("albums")
-                            .label("Albums")
-                            .checked(kind == Kind::Album),
-                    )
-                    .child(
-                        Toggle::new("tracks")
-                            .label("Tracks")
-                            .checked(kind == Kind::Track),
-                    )
-                    .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
-                        // Clicking the current one unchecks it. Just stay there.
-                        if let Some(index) = checked.iter().position(|&checked| checked) {
-                            this.show_tracks(index == 1, cx);
-                        }
-                    })),
-            )
+            .h(px(52.))
+            .flex_none()
+            .pl_5()
+            .pr_3()
+            .gap_3()
+            .border_b_1()
+            .border_color(cx.theme().border)
             .child(
                 div()
-                    .flex_1()
-                    .child(Input::new(&self.search).id("search").cleanable(true)),
+                    .text_lg()
+                    .font_semibold()
+                    .whitespace_nowrap()
+                    .child(self.page.title()),
+            )
+            .when(self.page == Page::Albums, |bar| {
+                bar.child(self.render_view_switch(cx))
+                    .child(self.render_order(cx))
+            })
+            .child(div().flex_1())
+            .child(
+                div().w(px(250.)).flex_shrink(1.).child(
+                    Input::new(&self.search)
+                        .id("search")
+                        .prefix(Icon::new(IconName::Search).text_color(cx.theme().muted_foreground))
+                        .cleanable(true),
+                ),
             )
             .child(
                 Button::new("scan")
+                    .icon(IconName::RefreshCw)
                     .label("Scan")
+                    .outline()
                     .tooltip("Look for new and changed files")
                     .loading(self.scan.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.start_scan(cx))),
             )
     }
 
-    fn render_filters(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let filters = ProblemKind::ALL.iter().zip(self.counts);
-        let filters = filters.map(|(&kind, number)| {
-            Toggle::new(kind.name())
-                .label(format!("{} {number}", title(kind)))
-                .tooltip(format!(
-                    "{}: {}",
-                    count(number, kind.counts()),
-                    kind.meaning()
-                ))
-                .checked(self.problem == Some(kind))
-                .small()
-                .outline()
-                .on_click(cx.listener(move |this, &is_checked: &bool, _, cx| {
-                    this.filter_problem(is_checked.then_some(kind), cx);
-                }))
-        });
-        h_flex()
-            .px_2()
-            .pb_2()
-            .gap_2()
-            .flex_wrap()
+    /// Switches between covers and the table.
+    fn render_view_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        ToggleGroup::new("view")
+            .segmented()
+            .outline()
+            .single()
+            .accessibility_label("View")
             .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("Problems"),
+                Toggle::new("shelf-view")
+                    .icon(IconName::LayoutGrid)
+                    .tooltip("Covers")
+                    .checked(!self.shows_table),
             )
-            .children(filters)
+            .child(
+                Toggle::new("table-view")
+                    .icon(IconName::List)
+                    .tooltip("Table")
+                    .checked(self.shows_table),
+            )
+            .on_click(cx.listener(|this, checked: &Vec<bool>, _, cx| {
+                // Clicking the current one unchecks it. Just stay there.
+                if let Some(index) = checked.iter().position(|&checked| checked) {
+                    this.shows_table = index == 1;
+                    this.update_rows(cx);
+                }
+            }))
+    }
+
+    fn render_order(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        const fn title(order: AlbumOrder) -> &'static str {
+            match order {
+                AlbumOrder::Artist => "By artist",
+                AlbumOrder::Title => "By title",
+                AlbumOrder::Year => "Newest first",
+            }
+        }
+        let view = cx.entity();
+        let current = self.order;
+        Button::new("order")
+            .label(title(current))
+            .ghost()
+            .dropdown_caret(true)
+            .dropdown_menu(move |menu, window, _| {
+                [AlbumOrder::Artist, AlbumOrder::Title, AlbumOrder::Year]
+                    .into_iter()
+                    .fold(menu, |menu, order| {
+                        menu.item(
+                            PopupMenuItem::new(title(order))
+                                .checked(order == current)
+                                .on_click(window.listener_for(&view, move |this, _, _, cx| {
+                                    this.sort(order, cx);
+                                })),
+                        )
+                    })
+            })
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -363,7 +445,9 @@ impl MainWindow {
             Kind::Track => "track",
             Kind::Unreadable => "unreadable file",
         };
-        let shown: SharedString = count(rows.positions.len(), thing).into();
+        let number = rows.positions.len();
+        let plural = if number == 1 { "" } else { "s" };
+        let shown: SharedString = format!("{} {thing}{plural}", thousands(number)).into();
         h_flex()
             .w_full()
             .justify_between()
@@ -417,7 +501,7 @@ impl MainWindow {
             )
     }
 
-    fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_content(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let is_empty = self.library.tracks().is_empty() && self.library.unreadable().is_empty();
         if is_empty {
             let is_busy = self.is_loading || self.scan.is_some();
@@ -436,20 +520,30 @@ impl MainWindow {
                 })
                 .into_any_element();
         }
-        h_resizable("content")
+        let list = if self.shows_shelf() {
+            self.render_shelf(cx)
+        } else {
+            let height = match self.row_kind() {
+                Kind::Album => px(44.),
+                Kind::Track | Kind::Unreadable => px(32.),
+            };
+            DataTable::new(&self.table)
+                .bordered(false)
+                .with_size(Size::Size(height))
+                .header_row_height(px(32.))
+                .accessibility_label(self.page.title())
+                .into_any_element()
+        };
+        h_flex()
+            .size_full()
+            .items_start()
+            .child(div().flex_1().min_w_0().h_full().child(list))
             .child(
-                resizable_panel().size_range(px(300.)..px(10_000.)).child(
-                    DataTable::new(&self.table)
-                        .bordered(false)
-                        .accessibility_label("Library"),
-                ),
-            )
-            .child(
-                resizable_panel()
-                    .size(px(460.))
-                    .size_range(px(280.)..px(900.))
-                    .fixed()
-                    .child(details::render(&self.library, self.selected, cx)),
+                div()
+                    .w(info::WIDTH)
+                    .h_full()
+                    .flex_none()
+                    .child(self.render_info(window, cx)),
             )
             .into_any_element()
     }
@@ -459,7 +553,6 @@ impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Some Wayland desktops, like GNOME, leave the title bar to the app.
         let needs_title_bar = matches!(window.window_decorations(), Decorations::Client { .. });
-        let border = cx.theme().border;
         v_flex()
             .size_full()
             .bg(cx.theme().background)
@@ -472,25 +565,27 @@ impl Render for MainWindow {
             .when(needs_title_bar, |view| {
                 view.child(TitleBar::new().child("Recension"))
             })
-            .child(self.render_toolbar(cx))
-            .child(self.render_filters(cx))
             .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_h_0()
-                    .border_t_1()
-                    .border_b_1()
-                    .border_color(border)
-                    .child(self.render_content(cx)),
+                    .items_start()
+                    .child(self.render_sidebar(cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.render_toolbar(cx))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(self.render_content(window, cx)),
+                            ),
+                    ),
             )
-            .child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(self.render_status(cx)),
-            )
+            .child(StatusBar::new().px_3().child(self.render_status(cx)))
     }
 }
 
@@ -501,18 +596,6 @@ impl Message {
             warnings: Vec::new(),
             is_error: true,
         }
-    }
-}
-
-/// What a filter button is called.
-const fn title(kind: ProblemKind) -> &'static str {
-    match kind {
-        ProblemKind::Lyrics => "Lyrics",
-        ProblemKind::Cover => "Cover",
-        ProblemKind::MusicBrainz => "MusicBrainz",
-        ProblemKind::Format => "Format",
-        ProblemKind::Tags => "Tags",
-        ProblemKind::Unreadable => "Unreadable",
     }
 }
 
