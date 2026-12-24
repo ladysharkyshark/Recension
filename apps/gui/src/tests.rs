@@ -10,7 +10,7 @@ use gpui_kit::component::table::TableState;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{App, AppContext, Context, Entity, TestAppContext, Window, WindowHandle, px, size};
 use recension_engine::Engine;
-use recension_engine::config::Config;
+use recension_engine::config::{Config, FirstPage, Theme};
 use recension_engine::scan::Options;
 use recension_testkit::flac::Flac;
 use tempfile::TempDir;
@@ -53,6 +53,8 @@ fn setup() -> Setup {
     let config = Config {
         library: music,
         index: folder.path().join("index.db"),
+        first_page: FirstPage::default(),
+        theme: Theme::default(),
     };
     Setup {
         engine: Engine::new(config).unwrap(),
