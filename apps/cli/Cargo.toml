@@ -23,6 +23,5 @@ signal-hook = "0.4.6"
 unicode-width = "0.2.3"
 
 [dev-dependencies]
-recension-musicbrainz = { path = "../../crates/musicbrainz" }
-recension-testkit = { path = "../../crates/testkit" }
+recension-testkit = { path = "../../crates/testkit", features = ["musicbrainz"] }
 tempfile = "3.27.0"

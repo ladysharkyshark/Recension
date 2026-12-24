@@ -21,6 +21,7 @@ use recension_engine::core::library::AlbumOrder;
 use recension_engine::core::problem::ProblemKind;
 use recension_engine::scan::Options;
 use recension_testkit::flac::Flac;
+use recension_testkit::musicbrainz::{self, SECOND, save_answers};
 use tempfile::TempDir;
 
 use crate::info::Selected;
@@ -729,6 +730,90 @@ fn a_new_bitrate_drops_the_plan(cx: &mut TestAppContext) {
     assert!(!tester.has("run-lossy"));
     let config = Config::load(&setup.folders.config_file(), &setup.folders).unwrap();
     assert_eq!(config.lossy_bitrate, 128);
+}
+
+/// Homogenic without a release ID, and two editions of it that fit equally well.
+fn open_unmatched<'a>(setup: &Setup, cx: &'a mut TestAppContext) -> Tester<'a> {
+    let music = setup.folder.path().join("music");
+    for (index, song) in musicbrainz::album(&["Hunter", "Jóga"]).iter().enumerate() {
+        write(&music.join(format!("Homogenic/{}.flac", index + 1)), song);
+    }
+    save_answers(&setup.folder.path().join(".cache/recension/musicbrainz"));
+    setup.engine.scan(Options::default()).finish().unwrap();
+    let mut tester = Tester::open(setup, cx);
+    tester.go_to("MusicBrainz IDs");
+    tester
+}
+
+#[gpui_kit::test]
+fn finds_releases_and_asks_about_close_calls(cx: &mut TestAppContext) {
+    let setup = setup();
+    let mut tester = open_unmatched(&setup, cx);
+    assert_eq!(tester.label("pick"), "Not searched yet");
+    assert!(!tester.has("confirm-release"));
+
+    tester.click("find-releases");
+    tester.wait_for_scan();
+    assert!(tester.label("pick").starts_with("1997-09-22, US, CD"));
+    let verdict = tester.label("pick-verdict");
+    assert_eq!(verdict, "Check this: 2 editions fit equally well");
+
+    tester.click("confirm-release");
+    assert_eq!(tester.label("pick-verdict"), "Chosen by you");
+    assert!(!tester.has("confirm-release"));
+}
+
+#[gpui_kit::test]
+fn changes_the_release(cx: &mut TestAppContext) {
+    let setup = setup();
+    let mut tester = open_unmatched(&setup, cx);
+    tester.click("change-release");
+    tester.wait_for_scan();
+    let status = tester.label("release-status");
+    assert_eq!(status, "Check this: 2 editions fit equally well");
+    tester.with(|window, _| {
+        let track = window.find(("release-track", 0_usize));
+        assert_eq!(track.label(), Some("Hunter, 0.0 s apart"));
+        assert_eq!(window.find("Date").label(), Some("1997-09-22"));
+    });
+
+    // The other edition.
+    tester.with(|window, cx| window.click(("edition", 1_usize), cx));
+    tester.click("use-release");
+    assert!(tester.label("pick").starts_with("1997-09-22, JP, CD"));
+    assert_eq!(tester.label("pick-verdict"), "Chosen by you");
+
+    // Looking at it again starts with the choice, and it can be undone.
+    tester.click("change-release");
+    tester.wait_for_scan();
+    assert_eq!(tester.label("release-status"), "Chosen by you");
+    tester.click("forget-release");
+    tester.wait_for_scan();
+    assert!(!tester.has("forget-release"));
+    tester.click("leave-release");
+    assert!(tester.label("pick").starts_with("1997-09-22, US, CD"));
+}
+
+#[gpui_kit::test]
+fn takes_a_link_to_a_release(cx: &mut TestAppContext) {
+    let setup = setup();
+    let mut tester = open_unmatched(&setup, cx);
+    tester.click("change-release");
+    tester.wait_for_scan();
+    tester.click("look-up");
+    let link = format!("https://musicbrainz.org/release/{SECOND}");
+    tester.with(|window, cx| window.input(&link, cx));
+    tester.click("look-up-release");
+    tester.wait_for_scan();
+    tester.with(|window, _| {
+        let label = window.find(("edition", 0_usize));
+        assert!(label.label().unwrap().starts_with("1997-09-22, JP"));
+    });
+    let status = tester.label("release-status");
+    assert_eq!(status, "This is from your link");
+    // Only looking doesn't choose it.
+    tester.click("leave-release");
+    assert!(tester.label("pick").starts_with("1997-09-22, US, CD"));
 }
 
 /// Without settings, the window asks for the folder first.

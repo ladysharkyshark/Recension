@@ -20,6 +20,8 @@ pub enum Page {
     Albums,
     Tracks,
     ToFix(ProblemKind),
+    /// Not in the sidebar, because it's about one album.
+    Release,
     LossyCopy,
     Settings,
 }
@@ -31,6 +33,7 @@ impl Page {
             Self::Albums => "Albums",
             Self::Tracks => "Tracks",
             Self::ToFix(kind) => title(kind),
+            Self::Release => "Release",
             Self::LossyCopy => "Lossy copy",
             Self::Settings => "Settings",
         }

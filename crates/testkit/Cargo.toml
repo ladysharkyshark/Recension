@@ -9,8 +9,14 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+# Saved answers from MusicBrainz.
+musicbrainz = ["dep:recension-musicbrainz", "dep:serde_json"]
+
 [dependencies]
 md-5 = "0.11.0"
+recension-musicbrainz = { path = "../musicbrainz", optional = true }
+serde_json = { version = "1.0.157", optional = true }
 
 [dev-dependencies]
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }

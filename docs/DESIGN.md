@@ -115,6 +115,10 @@ Until something writes tags, the index remembers which release each album is. A 
 that someone chose always stays. Ours goes away when the album gets another track or an
 ID of its own. An ID in the files stays too, and is only checked when someone asks.
 
+Changing a release shows all editions, the tracks next to the files, and the tags that
+would change. Looking something up by words or by a link remembers nothing until someone
+chooses a release.
+
 The `musicbrainz-api` crate talks to MusicBrainz. It waits two seconds between requests,
 shares that pace between all our programs, and tries for up to ten minutes when
 MusicBrainz is busy. "Busy" is never taken for "nothing found". On top of that, answers are

@@ -23,6 +23,7 @@ mod main_window;
 mod measure;
 mod part;
 mod problems;
+mod release;
 mod rows;
 mod settings;
 mod shelf;
