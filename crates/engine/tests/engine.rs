@@ -11,7 +11,6 @@ use std::time::{Duration, SystemTime};
 use image::{ImageFormat, RgbImage};
 use recension_engine::config::{Config, FirstPage, Theme};
 use recension_engine::core::library::Filter;
-use recension_engine::core::lossy::Settings;
 use recension_engine::files::{Disk, Files, Item, ItemKind};
 use recension_engine::lossy::{self, Doubt, run::Summary};
 use recension_engine::scan::{Event, Options};
@@ -37,17 +36,31 @@ fn setup() -> Setup {
     symlink(&library, library.join("Album/loop")).unwrap();
     symlink("nowhere", library.join("dangling")).unwrap();
 
-    let config = Config {
-        library,
-        index: folder.path().join("data/recension/index.db"),
-        covers: folder.path().join("covers"),
-        first_page: FirstPage::default(),
-        theme: Theme::default(),
-    };
     Setup {
-        engine: Engine::new(config).unwrap(),
+        engine: Engine::new(config(folder.path(), None)).unwrap(),
         folder,
     }
+}
+
+fn config(folder: &Path, lossy_copy: Option<PathBuf>) -> Config {
+    Config {
+        library: folder.join("music"),
+        index: folder.join("data/recension/index.db"),
+        covers: folder.join("covers"),
+        first_page: FirstPage::default(),
+        theme: Theme::default(),
+        lossy_copy,
+        lossy_bitrate: 96,
+    }
+}
+
+/// The same, with a folder for the lossy copy.
+fn setup_lossy() -> (Setup, PathBuf) {
+    let Setup { folder, .. } = setup();
+    let copy = folder.path().join("copy");
+    fs::create_dir(&copy).unwrap();
+    let engine = Engine::new(config(folder.path(), Some(copy.clone()))).unwrap();
+    (Setup { folder, engine }, copy)
 }
 
 /// Every file and folder, with its content and times.
@@ -168,6 +181,8 @@ fn refuses_to_put_its_files_into_the_library() {
             covers: folder.path().join("covers"),
             first_page: FirstPage::default(),
             theme: Theme::default(),
+            lossy_copy: None,
+            lossy_bitrate: 96,
         })
     };
     assert!(matches!(
@@ -185,6 +200,8 @@ fn refuses_to_put_its_files_into_the_library() {
         covers: real.join("covers"),
         first_page: FirstPage::default(),
         theme: Theme::default(),
+        lossy_copy: None,
+        lossy_bitrate: 96,
     });
     assert!(matches!(covers, Err(Error::InsideLibrary(_))));
 }
@@ -203,16 +220,15 @@ fn dropping_a_scan_stops_it() {
 
 /// Runs the plan with the real encoders. These tests never need the trash, because
 /// that would be the one of whoever runs them.
-fn update_lossy(engine: &Engine, folder: &Path) -> Summary {
-    let running = engine.plan_lossy(folder.to_owned(), Settings::default());
-    let prepared = running.finish().unwrap().unwrap();
+fn update_lossy(engine: &Engine) -> Summary {
+    let prepared = engine.plan_lossy().finish().unwrap().unwrap();
     assert_eq!(prepared.plan().removals(), 0);
     prepared.run().finish().unwrap()
 }
 
 #[test]
 fn makes_a_real_lossy_copy() {
-    let Setup { folder, engine } = setup();
+    let (Setup { folder, engine }, copy) = setup_lossy();
     let library = folder.path().join("music");
     let song = Flac::default().comments(["TITLE=One"]);
     let sound = song.clone().sound(&[0; 2 * 44_100]).build();
@@ -224,9 +240,7 @@ fn makes_a_real_lossy_copy() {
     fs::write(library.join("Album/cover.png"), cover.into_inner()).unwrap();
     let before = everything_in(&library);
 
-    let copy = folder.path().join("copy");
-    fs::create_dir(&copy).unwrap();
-    let summary = update_lossy(&engine, &copy);
+    let summary = update_lossy(&engine);
     // The other song has no sound.
     let failed: Vec<_> = summary.failures.iter().map(|(file, _)| file).collect();
     assert_eq!(failed, [Path::new("Album/2.opus")]);
@@ -246,7 +260,7 @@ fn makes_a_real_lossy_copy() {
     assert_eq!(everything_in(&library), before);
 
     // Only what failed is tried again.
-    let again = update_lossy(&engine, &copy);
+    let again = update_lossy(&engine);
     assert_eq!((again.encoded, again.copied), (0, 0));
     assert_eq!(again.failures.len(), 1);
 }
@@ -254,9 +268,15 @@ fn makes_a_real_lossy_copy() {
 #[test]
 fn refuses_bad_folders_for_the_lossy_copy() {
     let Setup { folder, engine } = setup();
-    let plan = |path: &str| {
-        let folder = folder.path().join(path);
-        engine.plan_lossy(folder, Settings::default()).finish()
+    let error = engine.plan_lossy().finish().unwrap_err();
+    assert!(
+        matches!(error, Error::Lossy(lossy::Error::NoSetting)),
+        "{error}"
+    );
+
+    let engine = |path: &str| {
+        let copy = folder.path().join(path);
+        Engine::new(config(folder.path(), Some(copy)))
     };
     for path in [
         "music",
@@ -266,41 +286,52 @@ fn refuses_bad_folders_for_the_lossy_copy() {
         "data/recension",
         "covers",
     ] {
-        let error = plan(path).unwrap_err();
+        let error = engine(path).unwrap_err();
         assert!(
             matches!(error, Error::Lossy(lossy::Error::Overlap(_))),
             "{path}: {error}"
         );
     }
+    fs::write(folder.path().join("file"), "").unwrap();
     for path in ["missing", "file"] {
-        fs::write(folder.path().join("file"), "").unwrap();
-        let error = plan(path).unwrap_err();
+        let error = engine(path).unwrap().plan_lossy().finish().unwrap_err();
         assert!(
             matches!(error, Error::Lossy(lossy::Error::NoFolder { .. })),
             "{error}"
         );
-        assert!(!folder.path().join("missing").exists());
     }
+    assert!(!folder.path().join("missing").exists());
 
-    fs::create_dir(folder.path().join("copy")).unwrap();
-    let first = plan("copy").unwrap();
-    let error = plan("copy").unwrap_err();
+    // The link appears after the settings were checked.
+    let late = engine("late").unwrap();
+    symlink(folder.path().join("music"), folder.path().join("late")).unwrap();
+    let error = late.plan_lossy().finish().unwrap_err();
+    assert!(
+        matches!(error, Error::Lossy(lossy::Error::Overlap(_))),
+        "{error}"
+    );
+}
+
+#[test]
+fn only_one_can_update_the_lossy_copy() {
+    let (Setup { engine, folder }, _) = setup_lossy();
+    let first = engine.plan_lossy().finish().unwrap();
+    let error = engine.plan_lossy().finish().unwrap_err();
     assert!(matches!(error, Error::Lossy(lossy::Error::Busy)), "{error}");
     drop(first);
-    plan("copy").unwrap();
+    engine.plan_lossy().finish().unwrap();
+    drop(folder);
 }
 
 #[test]
 fn asks_again_if_something_looks_wrong() {
-    let Setup { folder, engine } = setup();
-    let copy = folder.path().join("copy");
-    fs::create_dir(&copy).unwrap();
+    let (Setup { folder, engine }, copy) = setup_lossy();
     let doubts = || {
-        let running = engine.plan_lossy(copy.clone(), Settings::default());
-        running.finish().unwrap().unwrap().doubts()
+        let prepared = engine.plan_lossy().finish().unwrap();
+        prepared.unwrap().doubts()
     };
     assert_eq!(doubts(), []);
-    update_lossy(&engine, &copy);
+    update_lossy(&engine);
     assert_eq!(doubts(), []);
 
     fs::write(copy.join("holiday.jpg"), "").unwrap();
@@ -313,6 +344,7 @@ fn asks_again_if_something_looks_wrong() {
     fs::remove_dir_all(&copy).unwrap();
     fs::create_dir(&copy).unwrap();
     assert_eq!(doubts(), [Doubt::CopyIsGone]);
+    drop(folder);
 }
 
 #[test]

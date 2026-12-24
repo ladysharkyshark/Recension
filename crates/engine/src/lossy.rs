@@ -16,7 +16,7 @@ use recension_core::lossy::{self, Plan, Settings, Situation};
 use recension_core::text::count;
 use recension_index::Stamp;
 
-use crate::config::Folders;
+use crate::config::{Config, Folders};
 use crate::files::{Disk, Files};
 use crate::scan::{self, Options};
 use crate::{Engine, Running, real_path};
@@ -33,6 +33,9 @@ use target::Folder;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
+    /// The settings don't say where the copy should go.
+    #[error("there's no folder for the lossy copy yet. Set one with `recension config lossy-copy`")]
+    NoSetting,
     /// The folder for the copy is missing or can't be read.
     ///
     /// It isn't created automatically, because it may be on a disk that just isn't
@@ -163,23 +166,15 @@ impl Prepared {
 /// cancelled.
 pub(crate) fn prepare(
     engine: Engine,
-    folder: PathBuf,
-    settings: Settings,
     mut report: impl FnMut(scan::Event),
     cancel: &AtomicBool,
 ) -> Result<Option<Prepared>, crate::Error> {
-    let own = [
-        &engine.config.library,
-        &engine.config.index,
-        &engine.config.covers,
-    ];
-    let real_folder = real_path(&folder);
-    for path in own {
-        let path = real_path(path);
-        if path.starts_with(&real_folder) || real_folder.starts_with(&path) {
-            return Err(Error::Overlap(path).into());
-        }
-    }
+    let folder = engine.config.lossy_copy.clone().ok_or(Error::NoSetting)?;
+    // Some folder may have been replaced with a link since the engine was created.
+    check_folder(&engine.config, &folder)?;
+    let settings = Settings {
+        bitrate: engine.config.lossy_bitrate,
+    };
     let lock = lock(&folder)?;
 
     let library = Disk::new(engine.config.library.clone());
@@ -224,6 +219,18 @@ pub(crate) fn prepare(
         copy,
         lock,
     }))
+}
+
+/// Makes sure that the copy can't get mixed up with anything else.
+pub(crate) fn check_folder(config: &Config, folder: &Path) -> Result<(), Error> {
+    let folder = real_path(folder);
+    for path in [&config.library, &config.index, &config.covers] {
+        let path = real_path(path);
+        if path.starts_with(&folder) || folder.starts_with(&path) {
+            return Err(Error::Overlap(path));
+        }
+    }
+    Ok(())
 }
 
 fn target(folder: &Path) -> Folder {

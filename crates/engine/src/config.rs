@@ -4,9 +4,11 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Write};
+use std::ops::RangeInclusive;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use recension_core::lossy::Settings;
 use serde::Deserialize;
 use toml_edit::DocumentMut;
 
@@ -25,7 +27,15 @@ pub struct Config {
     pub first_page: FirstPage,
     /// The window's colours.
     pub theme: Theme,
+    /// The folder for the lossy copy, if there should be one.
+    pub lossy_copy: Option<PathBuf>,
+    /// See [`Settings::bitrate`].
+    pub lossy_bitrate: u16,
 }
+
+/// What [`Config::lossy_bitrate`] can be. Opus itself doesn't allow more, and less
+/// isn't good for music.
+pub const BITRATES: RangeInclusive<u16> = 32..=510;
 
 /// What the window starts with.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -95,6 +105,10 @@ pub enum Change {
     FirstPage(FirstPage),
     /// See [`Config::theme`].
     Theme(Theme),
+    /// See [`Config::lossy_copy`]. It can start with `~`.
+    LossyCopy(PathBuf),
+    /// See [`Config::lossy_bitrate`].
+    LossyBitrate(u16),
 }
 
 /// Why there are no usable settings.
@@ -133,10 +147,13 @@ pub enum Error {
         /// What the system said.
         error: io::Error,
     },
-    /// The library isn't a full path.
-    #[error("the library has to be a full path, but it's {}", .0.display())]
-    RelativeLibrary(PathBuf),
-    /// The new library isn't there.
+    /// A folder isn't a full path.
+    #[error("folders need a full path, but one is {}", .0.display())]
+    RelativePath(PathBuf),
+    /// The bitrate is outside of [`BITRATES`].
+    #[error("the bitrate has to be from {} to {}, but it's {}", BITRATES.start(), BITRATES.end(), .0)]
+    Bitrate(u16),
+    /// The new folder isn't there.
     #[error("there's no folder at {}", .0.display())]
     NotAFolder(PathBuf),
     /// TOML can only hold valid text.
@@ -156,6 +173,8 @@ struct Values {
     first_page: FirstPage,
     #[serde(default)]
     theme: Theme,
+    lossy_copy: Option<PathBuf>,
+    lossy_bitrate: Option<u16>,
 }
 
 /// The user's folders, following the [XDG specification][xdg].
@@ -232,16 +251,17 @@ impl Config {
     pub fn change(file: &Path, folders: &Folders, change: &Change) -> Result<Self, crate::Error> {
         let mut settings: DocumentMut =
             read(file)?.parse().map_err(|error| invalid(file, error))?;
-        let (name, value) = match change {
-            Change::Library(library) => {
-                let text = library.to_str();
-                let text = text.ok_or_else(|| Error::UnusualName(library.clone()))?;
-                ("library", text)
-            }
-            Change::FirstPage(page) => ("first-page", page.name()),
-            Change::Theme(theme) => ("theme", theme.name()),
+        let text = |folder: &Path| match folder.to_str() {
+            Some(text) => Ok(text.into()),
+            None => Err(Error::UnusualName(folder.to_owned())),
         };
-        let mut value = toml_edit::Value::from(value);
+        let (name, mut value): (_, toml_edit::Value) = match change {
+            Change::Library(folder) => ("library", text(folder)?),
+            Change::FirstPage(page) => ("first-page", page.name().into()),
+            Change::Theme(theme) => ("theme", theme.name().into()),
+            Change::LossyCopy(folder) => ("lossy-copy", text(folder)?),
+            Change::LossyBitrate(bitrate) => ("lossy-bitrate", i64::from(*bitrate).into()),
+        };
         if let Some(old) = settings.get(name).and_then(|item| item.as_value()) {
             // This is where a comment at the end of the line is.
             *value.decor_mut() = old.decor().clone();
@@ -252,8 +272,13 @@ impl Config {
         let text = settings.to_string();
         let config = Self::parse(&text, file, folders)?;
         Engine::new(config.clone())?;
-        if matches!(change, Change::Library(_)) && !config.library.is_dir() {
-            return Err(Error::NotAFolder(config.library).into());
+        let new_folder = match change {
+            Change::Library(_) => Some(&config.library),
+            Change::LossyCopy(_) => config.lossy_copy.as_ref(),
+            Change::FirstPage(_) | Change::Theme(_) | Change::LossyBitrate(_) => None,
+        };
+        if let Some(folder) = new_folder.filter(|folder| !folder.is_dir()) {
+            return Err(Error::NotAFolder(folder.clone()).into());
         }
         replace(file, |new| new.write_all(text.as_bytes())).map_err(|error| Error::Unwritable {
             path: file.to_owned(),
@@ -267,19 +292,29 @@ impl Config {
         let library = values
             .library
             .ok_or_else(|| Error::NoLibrary(file.to_owned()))?;
-        let library = match library.strip_prefix("~") {
-            Ok(rest) => folders.home.join(rest),
-            Err(_) => library,
+        let absolute = |folder: PathBuf| {
+            let folder = match folder.strip_prefix("~") {
+                Ok(rest) => folders.home.join(rest),
+                Err(_) => folder,
+            };
+            if folder.is_absolute() {
+                Ok(folder)
+            } else {
+                Err(Error::RelativePath(folder))
+            }
         };
-        if !library.is_absolute() {
-            return Err(Error::RelativeLibrary(library));
+        let lossy_bitrate = values.lossy_bitrate.unwrap_or(Settings::default().bitrate);
+        if !BITRATES.contains(&lossy_bitrate) {
+            return Err(Error::Bitrate(lossy_bitrate));
         }
         Ok(Self {
-            library,
+            library: absolute(library)?,
             index: folders.data.join("recension/index.db"),
             covers: folders.cache.join("recension/covers"),
             first_page: values.first_page,
             theme: values.theme,
+            lossy_copy: values.lossy_copy.map(absolute).transpose()?,
+            lossy_bitrate,
         })
     }
 }
@@ -362,7 +397,7 @@ mod tests {
         assert_eq!(library("library = '~/m'").unwrap(), Path::new("/home/a/m"));
         assert!(matches!(
             library("library = 'm'"),
-            Err(Error::RelativeLibrary(_))
+            Err(Error::RelativePath(_))
         ));
         assert!(matches!(library(""), Err(Error::NoLibrary(_))));
         assert!(matches!(

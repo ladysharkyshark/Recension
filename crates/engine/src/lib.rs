@@ -15,7 +15,6 @@ use std::thread::{self, JoinHandle};
 
 pub use recension_core as core;
 use recension_core::library::Library;
-use recension_core::lossy::Settings;
 use recension_index::Index;
 
 pub mod config;
@@ -74,13 +73,17 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// If Recension's own files would be inside the library.
+    /// If Recension's own files would be inside the library, or if the lossy copy
+    /// overlaps with either.
     pub fn new(config: Config) -> Result<Self, Error> {
         let library = real_path(&config.library);
         for own in [&config.index, &config.covers] {
             if real_path(own).starts_with(&library) {
                 return Err(Error::InsideLibrary(own.clone()));
             }
+        }
+        if let Some(folder) = &config.lossy_copy {
+            lossy::check_folder(&config, folder)?;
         }
         Ok(Self { config })
     }
@@ -132,21 +135,14 @@ impl Engine {
         })
     }
 
-    /// Scans the library, and works out what has to change in the lossy copy in
-    /// `folder`. This changes nothing in there, except that it cleans up after an
-    /// interrupted run.
+    /// Scans the library, and works out what has to change in the lossy copy. This
+    /// changes nothing in there, except that it cleans up after an interrupted run.
     ///
     /// The result is `None` if cancelled.
     #[must_use = "dropping this cancels it"]
-    pub fn plan_lossy(
-        &self,
-        folder: PathBuf,
-        settings: Settings,
-    ) -> Running<Event, Option<Prepared>> {
+    pub fn plan_lossy(&self) -> Running<Event, Option<Prepared>> {
         let engine = self.clone();
-        Running::start(move |report, cancel| {
-            lossy::prepare(engine, folder, settings, report, cancel)
-        })
+        Running::start(move |report, cancel| lossy::prepare(engine, report, cancel))
     }
 
     fn open_index(&self) -> Result<Index, Error> {

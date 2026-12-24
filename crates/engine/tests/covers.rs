@@ -31,6 +31,8 @@ impl Setup {
             covers: folder.path().join("covers"),
             first_page: FirstPage::default(),
             theme: Theme::default(),
+            lossy_copy: None,
+            lossy_bitrate: 96,
         };
         let setup = Self {
             folder,

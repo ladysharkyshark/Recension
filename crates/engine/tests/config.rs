@@ -136,3 +136,25 @@ fn refuses_unusable_libraries() {
     // The index would be inside it.
     assert!(matches!(refuses(Path::new("~")), Error::InsideLibrary(_)));
 }
+
+#[test]
+fn sets_up_the_lossy_copy() {
+    let home = Home::with("library = '~/music'\n");
+    fs::create_dir(home.path("phone")).unwrap();
+    assert_eq!(home.change(&DARK).unwrap().lossy_bitrate, 96);
+    let config = home.change(&Change::LossyCopy("~/phone".into())).unwrap();
+    assert_eq!(config.lossy_copy, Some(home.path("phone")));
+    let config = home.change(&Change::LossyBitrate(128)).unwrap();
+    assert_eq!(config.lossy_bitrate, 128);
+    assert!(
+        home.text()
+            .ends_with("lossy-copy = \"~/phone\"\nlossy-bitrate = 128\n")
+    );
+
+    let error = home.refuses(&Change::LossyBitrate(9));
+    assert!(matches!(error, Error::Config(config::Error::Bitrate(9))));
+    let error = home.refuses(&Change::LossyCopy("~/fone".into()));
+    assert!(matches!(error, Error::Config(config::Error::NotAFolder(_))));
+    let error = home.refuses(&Change::LossyCopy("~/music/phone".into()));
+    assert!(matches!(error, Error::Lossy(_)), "{error}");
+}

@@ -15,6 +15,7 @@
 //! names. Without the second step, they would look like files from someone else.
 
 use std::collections::{BTreeSet, HashMap};
+use std::fmt;
 use std::io::{self, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -73,6 +74,31 @@ pub struct Summary {
     pub without_picture: Vec<(PathBuf, String)>,
     /// Whether the run was stopped early.
     pub cancelled: bool,
+}
+
+/// Like `12 encoded, 3 copied`, or `nothing changed`.
+impl fmt::Display for Summary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let counts = [
+            (self.encoded, "encoded"),
+            (self.copied, "copied"),
+            (self.moved, "moved"),
+            (self.deleted, "deleted"),
+            (self.trashed.len(), "moved to the trash"),
+            (self.failures.len(), "failed"),
+        ];
+        let mut separator = "";
+        for (count, what) in counts {
+            if count > 0 {
+                write!(f, "{separator}{count} {what}")?;
+                separator = ", ";
+            }
+        }
+        if separator.is_empty() {
+            f.write_str("nothing changed")?;
+        }
+        Ok(())
+    }
 }
 
 /// Why a run had to stop. Whatever was finished before stays.

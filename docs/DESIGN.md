@@ -126,7 +126,7 @@ For other files it is the size and both times.
   without case, like Android does.
 - Refuse to run if the source is missing or empty.
 - Remove nothing that belongs to a folder or song that can't be read.
-- Ask again before removing more than a tenth of the files in the destination.
+- Ask before running a plan, and ask again before removing more than a tenth of the files in the destination.
 - If the trash doesn't work, leave the file where it is.
 - The folder must exist. Creating it could fill the wrong disk while the right one
   isn't mounted.
