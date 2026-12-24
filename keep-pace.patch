@@ -1,0 +1,279 @@
+From 9ac0cb1134ed07fd098694079bb46364e6332d1d Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 24 Dec 2026 16:22:26 +0000
+Subject: [PATCH] Keep the pace on the first global refusals
+
+MusicBrainz refuses requests at random while it is busy and asks to come
+back after a second, so the next request often goes through. Doubling the
+pause right away made calls wait about three times longer than needed when
+half of the requests are refused.
+
+The first five global refusals in a row that carry a Retry-After now wait
+for that delay and the normal spacing. Longer series and refusals without
+a Retry-After still pause for 2, 4, 8, 15, 30 and then 60 seconds.
+
+The simulator has a new busy-server scenario for this.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_01LY36yBZ62uSGUeNdecMW2J
+---
+ CHANGELOG.md              | 13 ++++++++++
+ README.md                 |  5 +++-
+ src/config/mod.rs         |  6 +++--
+ src/pipeline/call.rs      | 34 ++++++++++++++++++++++++-
+ src/throttle/limiter.rs   | 52 +++++++++++++++++++++++++++++----------
+ xtask/STRESS.md           |  1 +
+ xtask/src/stress/mod.rs   |  1 +
+ xtask/src/stress/model.rs |  4 +++
+ 8 files changed, 99 insertions(+), 17 deletions(-)
+
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ac55855..82a2b91 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -6,6 +6,19 @@ adheres to [Semantic Versioning](https://semver.org/).
+ 
+ ## [Unreleased]
+ 
++### Changed
++
++- The first five global refusals in a row no longer lengthen the pause if
++  the server sends a `Retry-After`. They wait for that delay and the normal
++  spacing. While MusicBrainz is busy it refuses requests at random, so
++  longer pauses only delayed calls. Longer series still pause the host for
++  2, 4, 8, 15, 30 and then 60 seconds.
++
++### Added
++
++- `cargo xtask stress simulate --scenario busy-server`: random global
++  refusals with a one-second `Retry-After`.
++
+ ## [0.5.7] - 2026-12-22
+ 
+ ### Fixed
+diff --git a/README.md b/README.md
+index d850236..4590c70 100644
+--- a/README.md
++++ b/README.md
+@@ -504,7 +504,10 @@ A shorter name is one line away: `use musicbrainz_api as mb;`.
+ 
+ With the limiter enabled, consecutive global refusals pause the host for
+ 2, 4, 8, 15, 30 and then 60 seconds. A longer server delay or existing
+-host spacing takes precedence. A successful probe resets the sequence.
++host spacing takes precedence. The first five in a row that carry a
++`Retry-After` only wait for that delay and the normal spacing, because a
++busy server refuses requests at random and the next one often goes through.
++A successful probe resets the sequence.
+ The IP interval stays independent. An IP refusal prevents interval
+ recovery for one minute.
+ A search refusal pauses only requests with a `query` parameter for at
+diff --git a/src/config/mod.rs b/src/config/mod.rs
+index ee752ee..53aac40 100644
+--- a/src/config/mod.rs
++++ b/src/config/mod.rs
+@@ -191,8 +191,10 @@ pub(crate) enum ThrottleScope {
+ /// - Search refusals pause only searches for at least 30 s. User-Agent
+ ///   refusals end the call and suspend that identity for at least 5 min.
+ /// - Global refusals pause the host for 2, 4, 8, 15, 30 and then 60 s,
+-///   subject to longer server delays and existing spacing. The next
+-///   successful probe resets the sequence without raising the IP interval.
++///   subject to longer server delays and existing spacing. The first five
++///   in a row that carry a `Retry-After` only wait for that delay and the
++///   normal spacing. The next successful probe resets the sequence without
++///   raising the IP interval.
+ /// - IP refusals prevent recovery for 60 s. IP and unknown refusals double the host
+ ///   interval, up to 8 s. It is halved back towards
+ ///   2 s after 10 consecutive successes, or by a success 15 s after the
+diff --git a/src/pipeline/call.rs b/src/pipeline/call.rs
+index b5b7541..f07b26c 100644
+--- a/src/pipeline/call.rs
++++ b/src/pipeline/call.rs
+@@ -1554,7 +1554,7 @@ mod tests {
+             deadline: Duration::from_secs(300),
+             ..settings()
+         }));
+-        let headers = &[("x-ratelimit-zone", "global"), ("retry-after", "1")][..];
++        let headers = &[("x-ratelimit-zone", "global")][..];
+         let mut script: Vec<_> = (0..7).map(|_| Resp(503, headers)).collect();
+         script.push(Resp(200, &[]));
+         let r = run_shared(&shared, Method::Get, script, start);
+@@ -1576,6 +1576,38 @@ mod tests {
+         assert_eq!(next.elapsed, Duration::from_secs(2));
+     }
+ 
++    /// The server refuses requests at random while it is busy, and says to
++    /// come back after a second. Only a long series of refusals means that
++    /// waiting longer helps.
++    #[test]
++    fn global_refusals_with_retry_after_keep_the_pace_at_first() {
++        let start = Instant::now();
++        let shared = Arc::new(Shared::new(Settings {
++            deadline: Duration::from_secs(300),
++            ..settings()
++        }));
++        let headers = &[("x-ratelimit-zone", "global"), ("retry-after", "1")][..];
++        let gaps = |refusals: usize, start| {
++            let mut script: Vec<_> = (0..refusals).map(|_| Resp(503, headers)).collect();
++            script.push(Resp(200, &[]));
++            let r = run_shared(&shared, Method::Get, script, start);
++            let pairs = r.sent.windows(2);
++            pairs
++                .map(|pair| pair[1].0.duration_since(pair[0].0).as_secs())
++                .collect::<Vec<_>>()
++        };
++        assert_eq!(gaps(8, start), [2, 2, 2, 2, 2, 2, 4, 8]);
++        // The success resets the series.
++        let later = start + Duration::from_secs(100);
++        assert_eq!(gaps(6, later), [2, 2, 2, 2, 2, 2]);
++        // It never goes below the server's own delay.
++        let later = start + Duration::from_secs(200);
++        let headers = &[("x-ratelimit-zone", "global"), ("retry-after", "9")][..];
++        let script = vec![Resp(503, headers), Resp(503, headers), Resp(200, &[])];
++        let r = run_shared(&shared, Method::Get, script, later);
++        assert_eq!(r.elapsed, Duration::from_secs(18));
++    }
++
+     #[test]
+     fn global_delay_outlives_the_failed_call() {
+         let start = Instant::now();
+diff --git a/src/throttle/limiter.rs b/src/throttle/limiter.rs
+index 4178066..9580a6d 100644
+--- a/src/throttle/limiter.rs
++++ b/src/throttle/limiter.rs
+@@ -165,7 +165,7 @@ struct State {
+     pending: Vec<Pending>,
+     next_pending: u64,
+     // A server-wide pause must not inflate the IP interval.
+-    global: Option<(Instant, Duration)>,
++    global: Option<GlobalPause>,
+     last_global: Option<Instant>,
+     search_until: Option<Instant>,
+     agents: Vec<(Option<String>, Instant)>,
+@@ -180,6 +180,21 @@ struct State {
+     next_demand: u64,
+ }
+ 
++/// Global refusals in a row that keep the normal pace, if the server says when
++/// to come back. The server refuses requests at random while it is busy, so
++/// the next one often goes through. A longer series looks like an outage.
++const PATIENT_REFUSALS: u32 = 5;
++
++/// A pause after the server was too busy for a request.
++#[derive(Debug, Clone, Copy)]
++struct GlobalPause {
++    until: Instant,
++    /// Zero as long as the normal pace is enough.
++    gap: Duration,
++    /// Refusals in a row, one per probe.
++    refusals: u32,
++}
++
+ /// A reserved slot waiting to be sent.
+ #[derive(Debug, Clone, Copy)]
+ struct Pending {
+@@ -595,8 +610,8 @@ impl Limiter {
+     ) -> Transition {
+         let mut st = self.lock();
+         // A late response from an earlier slot cannot cancel a pause.
+-        if let (Adjust::Success, Some((until, _))) = (adjust, st.global) {
+-            if now < until {
++        if let (Adjust::Success, Some(pause)) = (adjust, st.global) {
++            if now < pause.until {
+                 return Transition::Unchanged;
+             }
+             st.global = None;
+@@ -688,7 +703,7 @@ impl Limiter {
+             queued: self.queued.load(Ordering::Relaxed),
+             interval: st
+                 .global
+-                .map_or(st.spacing(), |(_, gap)| gap.max(st.spacing())),
++                .map_or(st.spacing(), |pause| pause.gap.max(st.spacing())),
+             mode: if st.probe.is_some() {
+                 ThrottleMode::Saturated
+             } else if st.global.is_some() || st.interval > st.config.base_interval {
+@@ -774,23 +789,34 @@ impl State {
+     fn pause_global(&mut self, now: Instant, retry_after: Duration) -> Transition {
+         self.expire_global(now);
+         self.last_global = Some(now);
++        let previous = self.global.unwrap_or(GlobalPause {
++            until: now,
++            gap: Duration::ZERO,
++            refusals: 0,
++        });
+         // Count one step per probe, even if several in-flight requests fail.
+-        let seconds = match self.global {
+-            Some((until, gap)) if now < until => gap.as_secs(),
+-            None => 2,
+-            Some((_, gap)) => match gap.as_secs() {
++        let (gap, refusals) = if now < previous.until {
++            (previous.gap, previous.refusals)
++        } else {
++            let refusals = previous.refusals.saturating_add(1);
++            let seconds = match previous.gap.as_secs() {
++                0 if !retry_after.is_zero() && refusals <= PATIENT_REFUSALS => 0,
++                0 => 2,
+                 2 => 4,
+                 4 => 8,
+                 8 => 15,
+                 15 => 30,
+                 _ => 60,
+-            },
++            };
++            (Duration::from_secs(seconds), refusals)
+         };
+-        let gap = Duration::from_secs(seconds);
+         let delay = gap.max(self.spacing());
+-        let end = add(now, delay.max(retry_after));
+-        let end = self.global.map_or(end, |(until, _)| end.max(until));
+-        self.global = Some((end, gap));
++        let end = add(now, delay.max(retry_after)).max(previous.until);
++        self.global = Some(GlobalPause {
++            until: end,
++            gap,
++            refusals,
++        });
+         self.hold(now, end);
+         Transition::SlowedDown {
+             new_interval: delay,
+diff --git a/xtask/STRESS.md b/xtask/STRESS.md
+index a084cc0..bf093d0 100644
+--- a/xtask/STRESS.md
++++ b/xtask/STRESS.md
+@@ -41,6 +41,7 @@ The server models are hypotheses. They do not predict the real service.
+ | strict-rate | Reject within one second of the last accepted start |
+ | shared-ip | Another client occupies one second every 3.7 seconds |
+ | random-refusals | Seeded 503 responses, `--refusal-percent` defaults to 10 |
++| busy-server | Like random-refusals, with global scope and a one-second Retry-After |
+ | temporary-ban, recovery | Refuse for `--ban` (default 60 s) starting at 5 s or immediately |
+ | overloaded | Increasing latency, then refusals in the last quarter of each minute |
+ | unstable | Refuse for the final 30 s of each 90 s cycle |
+diff --git a/xtask/src/stress/mod.rs b/xtask/src/stress/mod.rs
+index a906631..49cce5a 100644
+--- a/xtask/src/stress/mod.rs
++++ b/xtask/src/stress/mod.rs
+@@ -12,6 +12,7 @@ const SCENARIOS: &[&str] = &[
+     "strict-rate",
+     "shared-ip",
+     "random-refusals",
++    "busy-server",
+     "temporary-ban",
+     "overloaded",
+     "slow-server",
+diff --git a/xtask/src/stress/model.rs b/xtask/src/stress/model.rs
+index 674a557..94789ba 100644
+--- a/xtask/src/stress/model.rs
++++ b/xtask/src/stress/model.rs
+@@ -39,6 +39,10 @@ impl World {
+             "strict-rate" if self.last.is_some_and(|s| t.saturating_sub(s) < 1000) => 503,
+             "shared-ip" if t % 3700 < 1000 => 503,
+             "random-refusals" if x % 100 < c.refusal_percent => 503,
++            "busy-server" if x % 100 < c.refusal_percent => {
++                retry = 1;
++                503
++            }
+             "temporary-ban" if t >= 5000 && t - 5000 < c.ban_ms => 503,
+             "recovery" if t < c.ban_ms => 503,
+             "unstable" if t % 90000 >= 60000 => 503,
+-- 
+2.43.0
+

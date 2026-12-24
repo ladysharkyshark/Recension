@@ -1,0 +1,8 @@
+[package]
+name="live"
+version="0.0.0"
+edition="2024"
+[workspace]
+[dependencies]
+musicbrainz-api="0.5.7"
+musicbrainz-api-ureq="0.2.2"
