@@ -7,26 +7,8 @@
 //! Criterion compares every run with the previous one and reports what changed.
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use sincope::{
-    filter::{Response, WindowedSinc},
-    stage::{Halve, Polyphase, Stage},
-    table::{HalfBand, Table},
-};
+use sincope::{Channels, Fast, Full, Resampler, convert::Convert};
 use std::hint::black_box;
-
-const fn filter(rate: f64, stopband: f64) -> WindowedSinc {
-    Response {
-        passband: 20_000.0,
-        stopband,
-        attenuation: 125.0,
-    }
-    .design(rate)
-}
-
-const UP: WindowedSinc = filter(44_100.0, 24_100.0);
-const HALF: WindowedSinc = filter(96_000.0, 28_000.0);
-static UP_TABLE: Table<160, { UP.taps() }> = Table::new(&UP);
-static HALF_BAND: HalfBand<{ HALF.pairs() }> = HalfBand::new(&HALF);
 
 /// Repeatable noise (xorshift). The values don't affect the speed, but silence
 /// might.
@@ -42,16 +24,25 @@ fn noise(len: usize) -> Vec<f32> {
         .collect()
 }
 
-fn bench(criterion: &mut Criterion, name: &str, rate: usize, mut stage: impl Stage) {
-    let input = noise(rate);
-    let mut output = vec![0.0; stage.output_len(input.len())];
+fn bench<const FROM: u32, const TO: u32, Q: Convert<FROM, TO>>(
+    criterion: &mut Criterion,
+    name: &str,
+    chunk: usize,
+) {
+    let input = noise(FROM as usize);
+    let mut output = vec![0.0; TO as usize];
+    let mut resampler = Resampler::<FROM, TO, Q>::new();
 
     let mut group = criterion.benchmark_group("convert");
-    group.throughput(Throughput::Elements(rate as u64));
+    group.throughput(Throughput::Elements(FROM.into()));
     group.bench_function(name, |bencher| {
         bencher.iter(|| {
-            let progress = stage.process(black_box(&input), &mut output);
-            stage.finish(&mut output[progress.written..]);
+            let mut written = 0;
+            for chunk in black_box(&input).chunks(chunk) {
+                let progress = resampler.process(chunk, &mut output[written..]);
+                written += progress.written;
+            }
+            resampler.finish(&mut output[written..]);
             black_box(&output);
         });
     });
@@ -59,12 +50,35 @@ fn bench(criterion: &mut Criterion, name: &str, rate: usize, mut stage: impl Sta
 }
 
 fn conversions(criterion: &mut Criterion) {
-    let up = Polyphase::<160, 147, _>::new(&UP_TABLE);
-    bench(criterion, "44.1 to 48 kHz", 44_100, up);
+    // Everything at once.
+    bench::<44_100, 48_000, Fast>(criterion, "44.1 to 48 kHz", usize::MAX);
+    bench::<96_000, 48_000, Fast>(criterion, "96 to 48 kHz", usize::MAX);
+    bench::<192_000, 48_000, Fast>(criterion, "192 to 48 kHz", usize::MAX);
+    bench::<44_100, 48_000, Full>(criterion, "44.1 to 48 kHz, full", usize::MAX);
+    bench::<96_000, 48_000, Full>(criterion, "96 to 48 kHz, full", usize::MAX);
 
-    let half = Halve::new(&HALF_BAND);
-    bench(criterion, "96 to 48 kHz", 96_000, half);
+    // The usual size of a FLAC block, and a small one.
+    bench::<44_100, 48_000, Fast>(criterion, "44.1 to 48 kHz, 4096 at a time", 4096);
+    bench::<44_100, 48_000, Fast>(criterion, "44.1 to 48 kHz, 1024 at a time", 1024);
 }
 
-criterion_group!(benches, conversions);
+fn stereo(criterion: &mut Criterion) {
+    let samples = noise(2 * 44_100);
+    let (frames, _) = samples.as_chunks::<2>();
+    let mut output = vec![[0.0; 2]; 48_000];
+    let mut resampler = Channels::<_, 2>::new(Resampler::<44_100, 48_000>::new());
+
+    let mut group = criterion.benchmark_group("convert");
+    group.throughput(Throughput::Elements(2 * 44_100));
+    group.bench_function("44.1 to 48 kHz, stereo", |bencher| {
+        bencher.iter(|| {
+            let progress = resampler.process(black_box(frames), &mut output);
+            resampler.finish(&mut output[progress.written..]);
+            black_box(&output);
+        });
+    });
+    group.finish();
+}
+
+criterion_group!(benches, conversions, stereo);
 criterion_main!(benches);

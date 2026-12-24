@@ -94,31 +94,47 @@ impl<const UP: usize, const DOWN: usize, const TAPS: usize> Polyphase<UP, DOWN, 
         }
     }
 
-    /// Move on to the next output. It is `DOWN / UP` input samples further.
+    /// Move on by `count` outputs. Each is `DOWN / UP` input samples further.
     ///
     /// These are whole numbers, so nothing is ever rounded and the position
     /// can't drift, however long the stream is.
-    const fn advance(&mut self) {
-        let row = self.next.row + DOWN;
+    const fn advance(&mut self, count: usize) {
+        let row = self.next.row + count * DOWN;
         self.next.start += (row / UP) as isize;
         self.next.row = row % UP;
     }
 
-    /// Compute the next output. All of its samples must be in the history or in
-    /// `input`.
-    fn compute(&self, input: &[f32]) -> f32 {
-        let row = self.table.row(self.next.row);
-
-        if let Ok(start) = usize::try_from(self.next.start) {
-            return kernel::dot(samples_at(input, start), row);
+    /// Compute outputs one at a time, and return how many.
+    ///
+    /// Continues for as long as they start before `end`. The first sample in
+    /// `samples` is at `first`. Both are counted like [`Position::start`].
+    fn singles(&mut self, samples: &[f32], first: isize, end: isize, output: &mut [f32]) -> usize {
+        let Ok(room @ 1..) = usize::try_from(end - self.next.start) else {
+            return 0;
+        };
+        let ready = (room as u64 * UP as u64 - self.next.row as u64).div_ceil(DOWN as u64);
+        let len = usize::try_from(ready).map_or(output.len(), |ready| ready.min(output.len()));
+        if len == 0 {
+            // The next output may start after the end of `samples`.
+            return 0;
         }
 
-        // Some samples are still in the history. Put them in front of the rest.
-        let old = self.next.start.unsigned_abs();
-        let mut joined = [0.0; TAPS];
-        joined[..old].copy_from_slice(&self.history[TAPS - old..]);
-        joined[old..].copy_from_slice(&input[..TAPS - old]);
-        kernel::dot(&joined, row)
+        let samples = &samples[(self.next.start - first).unsigned_abs()..];
+        kernel::singles::<UP, DOWN, TAPS>(self.table, self.next.row, samples, &mut output[..len]);
+        self.advance(len);
+        len
+    }
+
+    /// Compute the outputs that need samples from the history.
+    fn join(&mut self, input: &[f32], end: isize, output: &mut [f32]) -> usize {
+        if self.next.start >= end.min(0) {
+            return 0;
+        }
+        // Put the start of the input behind the history.
+        let mut joined = [self.history, [0.0; TAPS]];
+        let len = input.len().min(TAPS);
+        joined[1][..len].copy_from_slice(&input[..len]);
+        self.singles(joined.as_flattened(), -(TAPS as isize), end.min(0), output)
     }
 
     /// Compute as many outputs as possible in blocks, and return how many.
@@ -136,33 +152,22 @@ impl<const UP: usize, const DOWN: usize, const TAPS: usize> Polyphase<UP, DOWN, 
                 break;
             }
             kernel::block::<UP, DOWN, TAPS>(self.table, self.next.row, &input[start..], block);
-            self.next.start += (LANES * DOWN) as isize;
+            self.advance(len);
             written += len;
         }
         written
     }
 
-    /// Whether all samples for the next output are there, given `len` new ones.
-    const fn is_ready(&self, len: usize) -> bool {
-        self.next.start + TAPS as isize <= len as isize
-    }
-
     /// Like [`Stage::process`], without counting the samples.
     fn run(&mut self, input: &[f32], output: &mut [f32]) -> Progress {
-        let mut written = 0;
-        while written < output.len() && self.is_ready(input.len()) {
-            let block = self.blocks(input, &mut output[written..]);
-            if block > 0 {
-                written += block;
-                continue;
-            }
-            // One at a time, near the edges.
-            output[written] = self.compute(input);
-            written += 1;
-            self.advance();
-        }
+        // Outputs that start before this have all of their samples.
+        let end = input.len() as isize - TAPS as isize + 1;
 
-        let consumed = if self.is_ready(input.len()) {
+        let mut written = self.join(input, end, output);
+        written += self.blocks(input, &mut output[written..]);
+        written += self.singles(input, 0, end, &mut output[written..]);
+
+        let consumed = if self.next.start < end {
             // The output is full. Keep what the next one needs.
             self.next.start.max(0).unsigned_abs()
         } else {
@@ -386,6 +391,97 @@ impl<const PAIRS: usize> Stage for Halve<PAIRS> {
 
     fn reset(&mut self) {
         *self = Self::new(self.filter);
+    }
+}
+
+/// Samples that [`Chain`] can hold on to between its stages.
+const BETWEEN: usize = 2048;
+
+/// Two stages in a row.
+#[derive(Clone, Debug)]
+pub struct Chain<A, B> {
+    first: A,
+    second: B,
+    /// What `first` has written and `second` hasn't read.
+    between: [f32; BETWEEN],
+    start: usize,
+    end: usize,
+    /// Whether [`finish`](Stage::finish) was called.
+    finishing: bool,
+}
+
+impl<A: Stage, B: Stage> Chain<A, B> {
+    /// Pass everything through `first`, and then through `second`.
+    #[must_use]
+    pub const fn new(first: A, second: B) -> Self {
+        Self {
+            first,
+            second,
+            between: [0.0; BETWEEN],
+            start: 0,
+            end: 0,
+            finishing: false,
+        }
+    }
+
+    /// Pass what is in between to the second stage, and return how much it wrote.
+    fn drain(&mut self, output: &mut [f32]) -> usize {
+        let progress = self
+            .second
+            .process(&self.between[self.start..self.end], output);
+        self.start += progress.consumed;
+        progress.written
+    }
+}
+
+impl<A: Stage, B: Stage> Stage for Chain<A, B> {
+    fn output_len(&self, input: usize) -> usize {
+        self.second.output_len(self.first.output_len(input))
+    }
+
+    fn process(&mut self, input: &[f32], output: &mut [f32]) -> Progress {
+        self.finishing = false;
+        let mut progress = Progress::default();
+        loop {
+            progress.written += self.drain(&mut output[progress.written..]);
+            if self.start < self.end {
+                return progress; // The output is full.
+            }
+
+            let first = self
+                .first
+                .process(&input[progress.consumed..], &mut self.between);
+            progress.consumed += first.consumed;
+            (self.start, self.end) = (0, first.written);
+            if first.written == 0 {
+                return progress;
+            }
+        }
+    }
+
+    fn finish(&mut self, output: &mut [f32]) -> usize {
+        let mut written = 0;
+        while !self.finishing {
+            written += self.drain(&mut output[written..]);
+            if self.start < self.end {
+                return written;
+            }
+            (self.start, self.end) = (0, self.first.finish(&mut self.between));
+            self.finishing = self.end == 0;
+        }
+
+        written += self.second.finish(&mut output[written..]);
+        if written < output.len() {
+            self.reset();
+        }
+        written
+    }
+
+    fn reset(&mut self) {
+        self.first.reset();
+        self.second.reset();
+        (self.start, self.end) = (0, 0);
+        self.finishing = false;
     }
 }
 
