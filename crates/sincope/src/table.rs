@@ -152,7 +152,7 @@ impl<const PAIRS: usize> HalfBand<PAIRS> {
         assert!(
             filter.bandwidth == 0.5,
             "halving needs a passband and stopband that add up to half the sample rate. \
-             In `convert!`, use `Folding::AbovePassband` as in `Fast`, or leave out `halve`"
+             In `convert!`, use `Folding::AbovePassband` as in `LowLatency`, or leave out `halve`"
         );
         assert!(
             PAIRS >= filter.pairs(),
