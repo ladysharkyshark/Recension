@@ -10,6 +10,7 @@
 //! | [`track`] | What do we know about one audio file? |
 //! | [`problem`] | What is missing or wrong? |
 //! | [`library`] | Which tracks form an album, and which ones match a search? |
+//! | [`lossy`] | What has to change in the lossy copy? |
 //! | [`text`] | When do two pieces of text count as the same? |
 //!
 //! [`Library::new`](library::Library::new) is the way in.
@@ -17,6 +18,7 @@
 
 pub mod file;
 pub mod library;
+pub mod lossy;
 pub mod problem;
 pub mod tags;
 pub mod text;

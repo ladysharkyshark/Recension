@@ -11,6 +11,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub use recension_core::file::Stamp;
 use recension_core::library::Unreadable;
 use recension_core::tags::{Entry, Tags};
 use recension_core::track::{Audio, Codec, Track};
@@ -39,27 +40,6 @@ pub enum Error {
     /// There's something in it that we would never write.
     #[error("the index is damaged: {0}")]
     Damaged(&'static str),
-}
-
-/// What tells us that a file has changed, without reading it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Stamp {
-    /// In bytes.
-    pub size: u64,
-    /// When the content last changed, in nanoseconds since 1970. Programs can
-    /// set this to anything.
-    pub modified: i64,
-    /// When anything about the file last changed. Programs can't fake this one.
-    pub changed: i64,
-}
-
-impl Stamp {
-    /// Differs from every real file, so the next scan will read it again.
-    pub const UNKNOWN: Self = Self {
-        size: 0,
-        modified: 0,
-        changed: 0,
-    };
 }
 
 /// What there is to remember about one file.

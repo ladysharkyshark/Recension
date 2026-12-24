@@ -6085,6 +6085,8 @@ name = "recension-core"
 version = "0.0.0"
 dependencies = [
  "proptest",
+ "siphasher",
+ "thiserror 2.0.24",
  "unicode-normalization",
 ]
 

@@ -22,7 +22,8 @@ The app is Recension. The resampler crate is sincope. Both names may change.
 | Resampling | Always sincope, including the 44.1 to 48kHz step before Opus encoding |
 | Lossy sources | MP3, AAC, Opus etc. are copied unchanged, never re-encoded |
 | Existing hi-res files | Normalized too |
-| Lossy copy | Opus audio, AVIF folder covers, everything else copied |
+| Lossy copy | Opus audio (VBR, 96 kbit/s by default), AVIF folder covers, a small JPEG cover in each encoded song. Other images are left out, everything else is copied |
+| Leftovers in the lossy copy | Delete what we encoded. Trash what we copied or don't recognise, and say so |
 | Outdated lossy file | Re-encode and replace the whole file |
 | Outside tag changes | Added fields kept. Changed or deleted: show and offer to restore |
 | Duplicates on import | Ask |
@@ -106,16 +107,26 @@ On ZFS, cloning needs block cloning enabled; check
 
 ## Lossy copy
 
-A file is current if its recorded audio hash, tag hash and encoder settings match
-the source and the output on disk is unchanged since we wrote it.
+`core::lossy` decides what to do, without any I/O. A file is current if everything
+that went into it is the same as when we made it, and the file itself hasn't changed
+since. For songs that is the size, modified time, checksum, tags, cover and settings.
+For other files it is the size and both times.
 
 - Encode to a temporary name in the destination, then rename.
-- Encode in parallel, but read from the HDD with one reader feeding the encoders.
+- Encode in parallel, but let only one thread use the HDD, which holds both the
+  library and the copy.
 - Record each file as it finishes; interrupting loses only files in progress.
-- Adopt output from `tb` if the Ogg stream is complete and the duration and tags match.
+- Nothing is taken over from `tb`. The first run makes everything.
 - Rename instead of re-encoding when a source only moved.
+- If several files would get the same name, skip all of them and say so. Compare
+  without case, like Android does.
 - Refuse to run if the source is missing or empty.
-- Ask before deleting an unusually large share of the destination.
+- Remove nothing that belongs to a folder or song that can't be read.
+- Ask again before removing more than a tenth of the files in the destination.
+- If the trash doesn't work, leave the file where it is.
+
+Songs without a cover in their folder keep their embedded cover at full size.
+Otherwise it's at most 500 pixels wide or high.
 
 ## Normalizing the existing library
 
