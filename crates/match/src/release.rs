@@ -5,7 +5,10 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 /// One edition of an album.
+///
+/// Some releases were saved when this had fewer fields. Those are empty.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Release {
     /// Its MusicBrainz ID.
     pub id: String,
@@ -17,18 +20,41 @@ pub struct Release {
     pub comment: String,
     /// The artist, as one string.
     pub artist: String,
+    /// The artist as it should be sorted, like `Eno, Brian`.
+    pub artist_sort: String,
+    /// Everyone who's part of [`artist`](Self::artist).
+    pub artists: Vec<Artist>,
     /// Whether it's a normal release, and not a promotion or a bootleg.
     pub is_official: bool,
+    /// What kind of release it is, like `Official` or `Bootleg`.
+    pub status: Option<String>,
+    /// What all editions are, like `Album` and `Live`.
+    pub types: Vec<String>,
+    /// When the first edition came out.
+    pub first_date: Option<String>,
     /// When it came out, like `1997`, `1997-09` or `1997-09-22`.
     pub date: Option<String>,
     /// Where it came out, as two-letter codes. `XW` is the whole world.
     pub countries: Vec<String>,
     /// The number under the barcode.
     pub barcode: Option<String>,
+    /// Amazon's number for it.
+    pub asin: Option<String>,
+    /// How the titles are written, like `Latn`.
+    pub script: Option<String>,
     /// Who released it, and their numbers for it.
     pub labels: Vec<Label>,
     /// Its discs, or whatever else it comes on.
     pub discs: Vec<Disc>,
+}
+
+/// A person or a band.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Artist {
+    /// Their MusicBrainz ID.
+    pub id: String,
+    /// Their name on this release or track.
+    pub name: String,
 }
 
 /// A label, and what it calls the release.
@@ -53,6 +79,7 @@ pub struct Disc {
 
 /// A track on a release.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Track {
     /// Its MusicBrainz ID, which belongs to this release only.
     pub id: String,
@@ -64,6 +91,10 @@ pub struct Track {
     pub title: String,
     /// The artist, as one string.
     pub artist: String,
+    /// The artist as it should be sorted.
+    pub artist_sort: String,
+    /// Everyone who's part of [`artist`](Self::artist).
+    pub artists: Vec<Artist>,
     /// How long it is, if anyone has entered that.
     pub length: Option<Duration>,
     /// The codes that record companies gave the recording.

@@ -14,10 +14,10 @@ use std::hash::Hasher;
 use std::path::{Path, PathBuf};
 
 use siphasher::sip128::{Hasher128, SipHasher13};
-use unicode_normalization::UnicodeNormalization;
 
 use crate::file::{FileKind, Stamp, is_cover};
 use crate::library::{Library, LibraryTrack};
+use crate::names::comparable;
 use crate::tags::Entry;
 use crate::track::{Audio, Codec};
 
@@ -504,19 +504,6 @@ fn is_intact(now: &Situation<'_>, output: &Path) -> bool {
         return false;
     };
     (made.stamp.size, made.stamp.modified) == (stamp.size, stamp.modified)
-}
-
-/// Two paths that Android's shared storage can't tell apart give the same result.
-fn comparable(path: &Path) -> Vec<u8> {
-    match path.to_str() {
-        Some(path) => path
-            .nfd()
-            .flat_map(char::to_lowercase)
-            .nfd()
-            .collect::<String>()
-            .into_bytes(),
-        None => path.as_os_str().as_encoded_bytes().to_owned(),
-    }
 }
 
 /// What each file in the library should become, without looking at the copy.

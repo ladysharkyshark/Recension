@@ -11,6 +11,7 @@
 //! | [`compare`] | Compares the files with one release |
 //! | [`pick`](mod@pick) | Compares them with many, and picks one |
 //! | [`preview`] | Shows what a release would change |
+//! | [`tags`] | Knows the tags for each song on a release |
 //!
 //! Nothing here reads files or uses the network.
 #![forbid(unsafe_code)]
@@ -20,6 +21,7 @@ pub mod files;
 pub mod pick;
 pub mod preview;
 pub mod release;
+pub mod tags;
 mod title;
 
 pub use compare::Comparison;

@@ -37,6 +37,10 @@ pub use query::{Link, Query};
 /// Search results change whenever someone adds a release.
 const KEEP_SEARCHES: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
+/// Changes whenever [`Release`] gets new fields, so that saved answers without them
+/// aren't used.
+const RELEASES: u32 = 2;
+
 /// Releases rarely change.
 const KEEP_RELEASES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
@@ -169,7 +173,7 @@ impl<T: BlockingTransport + 'static> Client<'_, T> {
         let mut releases = Vec::new();
         loop {
             let offset = u32::try_from(releases.len()).unwrap_or(u32::MAX);
-            let question = format!("editions {group} {offset}");
+            let question = format!("editions {RELEASES} {group} {offset}");
             let browse = Browse::<model::Release>::by(group)
                 .with(ReleaseBrowseInc::Recordings)
                 .with(ReleaseBrowseInc::Media)
@@ -211,7 +215,7 @@ impl<T: BlockingTransport + 'static> Client<'_, T> {
             .with(ReleaseInc::ArtistCredits)
             .with(ReleaseInc::Isrcs)
             .with(ReleaseInc::ReleaseGroups);
-        let question = format!("release {id}");
+        let question = format!("release {RELEASES} {id}");
         self.ask(&question, KEEP_RELEASES, lookup, convert::release)
     }
 

@@ -50,7 +50,6 @@ pub fn tag_changes(files: &Files, release: &Release) -> Vec<TagChange> {
     let labels = release.labels.iter();
     let names = labels.clone().filter_map(|label| label.name.as_deref());
     let numbers = labels.filter_map(|label| label.catalog_number.as_deref());
-    let countries = release.countries.iter().map(String::as_str);
     let rows = [
         ("Title", &files.title, release.title.clone()),
         ("Album artist", &files.artist, release.artist.clone()),
@@ -71,7 +70,11 @@ pub fn tag_changes(files: &Files, release: &Release) -> Vec<TagChange> {
             release.barcode.clone().unwrap_or_default(),
         ),
         ("Medium", &files.media, release.formats()),
-        ("Country", &files.country, join(countries.collect())),
+        (
+            "Country",
+            &files.country,
+            release.countries.first().cloned().unwrap_or_default(),
+        ),
         ("Release ID", &files.release, release.id.clone()),
     ];
     let changes = rows
