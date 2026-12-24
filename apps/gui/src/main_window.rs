@@ -17,6 +17,7 @@ use gpui_kit::{
     AnyElement, Context, Decorations, Entity, SharedString, Subscription, TestSupportExt, Window,
     div, px,
 };
+use recension_engine::config::FirstPage;
 use recension_engine::core::library::{AlbumOrder, Filter, Library};
 use recension_engine::core::problem::ProblemKind;
 use recension_engine::core::text::count;
@@ -24,8 +25,10 @@ use recension_engine::covers::Covers;
 use recension_engine::scan::{Event, Options};
 use recension_engine::{Engine, Error, RunningScan};
 
+use crate::artists::Artists;
 use crate::covers::CoverStore;
 use crate::info::{self, Selected, Tab};
+use crate::list::List;
 use crate::rows::{Kind, Rows};
 use crate::shelf::Shelf;
 use crate::sidebar::{Page, thousands};
@@ -51,12 +54,17 @@ pub struct MainWindow {
     /// What the shelf shows, as positions in the library.
     pub albums: Vec<usize>,
     pub shelf: Shelf,
+    pub artists: Artists,
+    /// What has the problem that the page is about.
+    pub queue: Vec<Selected>,
+    pub queue_list: List,
     table: Entity<TableState<Rows>>,
     pub covers: Entity<CoverStore>,
     pub selected: Option<Selected>,
     /// What to show about it.
     pub tab: Tab,
     is_loading: bool,
+    is_first_load: bool,
     scan: Option<CurrentScan>,
     message: Option<Message>,
     _subscriptions: [Subscription; 3],
@@ -106,11 +114,15 @@ impl MainWindow {
             search,
             albums: Vec::new(),
             shelf: Shelf::new(cx),
+            artists: Artists::new(cx),
+            queue: Vec::new(),
+            queue_list: List::new("to-fix", px(276.), cx),
             table,
             covers,
             selected: None,
             tab: Tab::default(),
             is_loading: false,
+            is_first_load: true,
             scan: None,
             message: None,
             _subscriptions: subscriptions,
@@ -137,6 +149,9 @@ impl MainWindow {
     /// Goes to another page.
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        if let (Page::Artists, Some(album)) = (page, self.selected_album()) {
+            self.artists.go_to_artist_of(album);
+        }
         self.update_rows(cx);
     }
 
@@ -155,7 +170,6 @@ impl MainWindow {
                 let selected = match rows.kind {
                     Kind::Album => Selected::Album(position),
                     Kind::Track => Selected::Track(position),
-                    Kind::Unreadable => Selected::Unreadable(position),
                 };
                 self.select(selected, cx);
             }
@@ -167,43 +181,59 @@ impl MainWindow {
         }
     }
 
-    const fn row_kind(&self) -> Kind {
-        match self.page {
-            Page::Tracks => Kind::Track,
-            Page::ToFix(ProblemKind::Unreadable) => Kind::Unreadable,
-            Page::Albums | Page::ToFix(_) => Kind::Album,
-        }
-    }
-
-    const fn shows_shelf(&self) -> bool {
-        matches!(self.page, Page::Albums) && !self.shows_table
-    }
-
     /// Finds whatever matches the page and the search.
-    fn update_rows(&mut self, cx: &mut Context<Self>) {
+    pub fn update_rows(&mut self, cx: &mut Context<Self>) {
+        let text = self.search.read(cx).value();
         let mut found = self.library.find(Filter {
-            text: &self.search.read(cx).value(),
+            text: &text,
             problem: match self.page {
                 Page::ToFix(kind) => Some(kind),
-                Page::Albums | Page::Tracks => None,
+                Page::Artists | Page::Albums | Page::Tracks => None,
             },
         });
         self.library.sort_albums(&mut found.albums, self.order);
-        self.albums.clone_from(&found.albums);
-        let kind = self.row_kind();
-        let positions = match kind {
-            Kind::Album => found.albums,
-            Kind::Track => found.tracks,
-            Kind::Unreadable => found.unreadable,
-        };
+        match self.page {
+            Page::Artists => {
+                self.albums = self.artists.search(&text, &self.library);
+                let selected = self.selected_album();
+                if !selected.is_some_and(|album| self.albums.contains(&album)) {
+                    self.selected = self.albums.first().copied().map(Selected::Album);
+                }
+                self.show_selected_on_shelf();
+            }
+            Page::Albums => {
+                self.albums.clone_from(&found.albums);
+                self.show_selected_on_shelf();
+                self.fill_table(Kind::Album, found.albums, cx);
+            }
+            Page::Tracks => self.fill_table(Kind::Track, found.tracks, cx),
+            Page::ToFix(ProblemKind::Unreadable) => {
+                let files = found.unreadable.into_iter();
+                self.queue = files.map(Selected::Unreadable).collect();
+                self.start_queue();
+            }
+            Page::ToFix(_) => {
+                self.queue = found.albums.into_iter().map(Selected::Album).collect();
+                self.start_queue();
+            }
+        }
+        cx.notify();
+    }
+
+    fn show_selected_on_shelf(&self) {
+        let selected = self.selected_album();
+        let mut albums = self.albums.iter();
+        let index = albums.position(|&album| Some(album) == selected);
+        self.shelf.show(index.unwrap_or(0));
+    }
+
+    fn fill_table(&self, kind: Kind, positions: Vec<usize>, cx: &mut Context<Self>) {
         let selected = match (self.selected, kind) {
             (Some(Selected::Album(position)), Kind::Album)
-            | (Some(Selected::Track(position)), Kind::Track)
-            | (Some(Selected::Unreadable(position)), Kind::Unreadable) => Some(position),
+            | (Some(Selected::Track(position)), Kind::Track) => Some(position),
             _ => None,
         };
         let selected = positions.iter().position(|&at| Some(at) == selected);
-        self.shelf.show(selected.unwrap_or(0));
         let library = Arc::clone(&self.library);
         self.table.update(cx, |table, cx| {
             let rows = table.delegate_mut();
@@ -224,7 +254,19 @@ impl MainWindow {
             }
             cx.notify();
         });
-        cx.notify();
+    }
+
+    fn first_page(&self) -> Page {
+        match self.engine.config().first_page {
+            FirstPage::Albums => Page::Albums,
+            FirstPage::Artists => Page::Artists,
+            FirstPage::Tracks => Page::Tracks,
+            FirstPage::ToFix => {
+                let kinds = ProblemKind::ALL.into_iter().zip(self.counts);
+                let most = kinds.rev().max_by_key(|&(_, count)| count);
+                most.map_or(Page::Albums, |(kind, _)| Page::ToFix(kind))
+            }
+        }
     }
 
     pub fn sort(&mut self, order: AlbumOrder, cx: &mut Context<Self>) {
@@ -255,6 +297,11 @@ impl MainWindow {
                     .and_then(|selected| find_again(selected, &self.library, &library));
                 self.counts = ProblemKind::ALL.map(|kind| library.count(kind));
                 self.library = Arc::new(library);
+                self.artists.load(&self.library);
+                if self.is_first_load {
+                    self.is_first_load = false;
+                    self.page = self.first_page();
+                }
                 self.covers.update(cx, |store, cx| {
                     store.set_library(Arc::clone(&self.library), Arc::new(covers), cx);
                 });
@@ -337,6 +384,9 @@ impl MainWindow {
             .when(self.page == Page::Albums, |bar| {
                 bar.child(self.render_view_switch(cx))
                     .child(self.render_order(cx))
+            })
+            .when(self.page == Page::Artists, |bar| {
+                bar.child(self.render_artist_switch(cx))
             })
             .child(div().flex_1())
             .child(
@@ -439,13 +489,13 @@ impl MainWindow {
             .when(hidden > 0, |left| {
                 left.child(format!("and {}", count(hidden, "more warning")))
             });
-        let rows = self.table.read(cx).delegate();
-        let thing = match rows.kind {
-            Kind::Album => "album",
-            Kind::Track => "track",
-            Kind::Unreadable => "unreadable file",
+        let (number, thing) = match self.page {
+            Page::Artists => (self.artists.shown(), "artist"),
+            Page::Albums => (self.albums.len(), "album"),
+            Page::Tracks => (self.table.read(cx).delegate().positions.len(), "track"),
+            Page::ToFix(ProblemKind::Unreadable) => (self.queue.len(), "unreadable file"),
+            Page::ToFix(_) => (self.queue.len(), "album"),
         };
-        let number = rows.positions.len();
         let plural = if number == 1 { "" } else { "s" };
         let shown: SharedString = format!("{} {thing}{plural}", thousands(number)).into();
         h_flex()
@@ -520,19 +570,20 @@ impl MainWindow {
                 })
                 .into_any_element();
         }
-        let list = if self.shows_shelf() {
-            self.render_shelf(cx)
-        } else {
-            let height = match self.row_kind() {
-                Kind::Album => px(44.),
-                Kind::Track | Kind::Unreadable => px(32.),
-            };
+        let table = |height| {
             DataTable::new(&self.table)
                 .bordered(false)
                 .with_size(Size::Size(height))
                 .header_row_height(px(32.))
                 .accessibility_label(self.page.title())
                 .into_any_element()
+        };
+        let list = match self.page {
+            Page::ToFix(kind) => return self.render_to_fix(kind, window, cx),
+            Page::Artists => self.render_artists(cx),
+            Page::Albums if !self.shows_table => self.render_shelf(cx),
+            Page::Albums => table(px(44.)),
+            Page::Tracks => table(px(32.)),
         };
         h_flex()
             .size_full()

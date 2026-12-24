@@ -15,6 +15,7 @@ use crate::covers;
 use crate::info::Selected;
 use crate::main_window::MainWindow;
 use crate::problems::{badge, summary};
+use crate::sidebar::Page;
 
 /// The width and height of a cover.
 const COVER: Pixels = px(140.);
@@ -136,7 +137,12 @@ impl MainWindow {
         let album = &self.library.albums()[position];
         let is_selected = self.selected_album() == Some(position);
         let title: SharedString = printable(album.title.as_deref().unwrap_or("No title")).into();
-        let artist = printable(album.artist.as_deref().unwrap_or("Various artists"));
+        let below = if self.page == Page::Artists {
+            // The artist is above all of them.
+            album.year.map(|year| year.to_string()).unwrap_or_default()
+        } else {
+            printable(album.artist.as_deref().unwrap_or("Various artists"))
+        };
         let ring = cx.theme().list_active_border;
         v_flex()
             .id(("album", position))
@@ -187,7 +193,7 @@ impl MainWindow {
                     .line_height(px(16.))
                     .text_color(cx.theme().muted_foreground)
                     .truncate()
-                    .child(artist),
+                    .child(below),
             )
             .into_any_element()
     }

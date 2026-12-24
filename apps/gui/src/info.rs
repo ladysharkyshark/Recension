@@ -19,6 +19,7 @@ use recension_engine::core::text::{duration, printable};
 
 use crate::covers::{self, Cover};
 use crate::main_window::MainWindow;
+use crate::sidebar::Page;
 
 pub const WIDTH: Pixels = px(340.);
 const COVER: Pixels = px(204.);
@@ -62,10 +63,10 @@ fn line() -> Hsla {
 
 impl MainWindow {
     pub fn render_info(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let text = cx.theme().foreground;
         let page = v_flex().id("info").test_support().size_full();
         let content = match self.selected {
-            None => {
+            // Unreadable files have their own page.
+            None | Some(Selected::Unreadable(_)) => {
                 return page
                     .items_center()
                     .justify_center()
@@ -73,22 +74,6 @@ impl MainWindow {
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
                     .child("Select something to see more about it")
-                    .into_any_element();
-            }
-            Some(Selected::Unreadable(position)) => {
-                let file = &self.library.unreadable()[position];
-                return page
-                    .p_5()
-                    .gap_4()
-                    .bg(cx.theme().sidebar)
-                    .child(heading("Couldn’t be read", text))
-                    .child(fields(
-                        [
-                            ("File".to_owned(), path(&file.path)),
-                            ("Error".to_owned(), printable(&file.error)),
-                        ],
-                        text,
-                    ))
                     .into_any_element();
             }
             Some(Selected::Album(position)) => self.render_album(position, window, cx),
@@ -144,28 +129,26 @@ impl MainWindow {
                     let value = value.map_or_else(|| "Different on each track".into(), lines);
                     (printable(&name), value)
                 });
-                scrolling(fields(tags, white()))
+                scrolling(fields(tags))
             }
-            Tab::Files => scrolling(fields(
-                [
-                    ("Folder".to_owned(), path(&album.folder)),
-                    ("Covers".to_owned(), paths(&album.covers)),
-                    (
-                        "MusicBrainz ID".to_owned(),
-                        printable(album.musicbrainz_id.as_deref().unwrap_or_default()),
-                    ),
-                    ("To fix".to_owned(), self.library.describe_problems(album)),
-                ],
-                white(),
-            )),
+            Tab::Files => scrolling(fields([
+                ("Folder".to_owned(), path(&album.folder)),
+                ("Covers".to_owned(), paths(&album.covers)),
+                (
+                    "MusicBrainz ID".to_owned(),
+                    printable(album.musicbrainz_id.as_deref().unwrap_or_default()),
+                ),
+                ("To fix".to_owned(), self.library.describe_problems(album)),
+            ])),
         };
         v_flex()
             .size_full()
             .child(covers::draw(&cover, COVER, cx))
-            .child(div().mt_4().child(heading(
-                album.title.as_deref().unwrap_or("No title"),
-                white(),
-            )))
+            .child(
+                div()
+                    .mt_4()
+                    .child(heading(album.title.as_deref().unwrap_or("No title"))),
+            )
             .children(album.artist.as_deref().map(|artist| {
                 div().child(
                     Label::new(printable(artist))
@@ -209,29 +192,21 @@ impl MainWindow {
             tab => tab,
         };
         let content = if tab == Tab::Tags {
-            fields(
-                track.tags.entries().iter().map(|entry| match entry {
-                    Entry::Field { name, value } => (printable(name), lines(value.clone())),
-                    Entry::Malformed(bytes) => {
-                        ("Damaged".to_owned(), bytes.escape_ascii().to_string())
-                    }
-                }),
-                white(),
-            )
+            fields(track.tags.entries().iter().map(|entry| match entry {
+                Entry::Field { name, value } => (printable(name), lines(value.clone())),
+                Entry::Malformed(bytes) => ("Damaged".to_owned(), bytes.escape_ascii().to_string()),
+            }))
         } else {
             let embedded = if track.audio.has_picture { "Yes" } else { "No" };
-            fields(
-                [
-                    ("File".to_owned(), path(&track.path)),
-                    ("Lyrics files".to_owned(), paths(lyrics)),
-                    ("Embedded cover".to_owned(), embedded.to_owned()),
-                    (
-                        "To fix".to_owned(),
-                        self.library.tracks()[position].describe_problems(),
-                    ),
-                ],
-                white(),
-            )
+            fields([
+                ("File".to_owned(), path(&track.path)),
+                ("Lyrics files".to_owned(), paths(lyrics)),
+                ("Embedded cover".to_owned(), embedded.to_owned()),
+                (
+                    "To fix".to_owned(),
+                    self.library.tracks()[position].describe_problems(),
+                ),
+            ])
         };
         v_flex()
             .size_full()
@@ -259,7 +234,7 @@ impl MainWindow {
                             .child(printable(album_title.unwrap_or("No title"))),
                     ),
             )
-            .child(div().mt_4().child(heading(title, white())))
+            .child(div().mt_4().child(heading(title)))
             .children(artist.map(|artist| {
                 div().child(
                     Label::new(artist)
@@ -341,6 +316,12 @@ impl MainWindow {
     fn render_album_track(&self, position: usize, cx: &mut Context<Self>) -> AnyElement {
         let track = &self.library.tracks()[position];
         let title = track.track.tags.first(Key::Title).map(printable);
+        // Someone may only be on a few of an album's tracks.
+        let is_by_others = self.page == Page::Artists
+            && self
+                .artists
+                .guest()
+                .is_some_and(|artist| !artist.tracks.contains(&position));
         h_flex()
             .id(("album-track", position))
             .test_support()
@@ -351,6 +332,7 @@ impl MainWindow {
             .border_b_1()
             .border_color(line())
             .cursor_pointer()
+            .when(is_by_others, |track| track.opacity(0.5))
             .hover(|track| track.bg(line()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.select(Selected::Track(position), cx);
@@ -431,10 +413,10 @@ fn minutes(seconds: u64) -> String {
 }
 
 /// Labels have the theme's colour unless told otherwise.
-fn heading(text: &str, color: Hsla) -> impl IntoElement + use<> {
+fn heading(text: &str) -> impl IntoElement + use<> {
     Label::new(printable(text))
         .id("heading")
-        .text_color(color)
+        .text_color(white())
         .selectable(true)
         .text_2xl()
         .line_height(px(30.))
@@ -450,7 +432,7 @@ fn scrolling(content: impl IntoElement) -> AnyElement {
 }
 
 /// Names, and below each a value that can be selected and copied.
-fn fields(fields: impl IntoIterator<Item = (String, String)>, color: Hsla) -> AnyElement {
+fn fields(fields: impl IntoIterator<Item = (String, String)>) -> AnyElement {
     let fields: Vec<_> = fields
         .into_iter()
         .enumerate()
@@ -464,7 +446,7 @@ fn fields(fields: impl IntoIterator<Item = (String, String)>, color: Hsla) -> An
                 .child(div().text_xs().opacity(0.8).child(name))
                 .child(
                     Label::new(value)
-                        .text_color(color)
+                        .text_color(white())
                         .id(("value", index))
                         .selectable(true),
                 )

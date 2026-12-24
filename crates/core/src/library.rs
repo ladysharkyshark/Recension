@@ -121,6 +121,18 @@ pub struct Matches {
     pub unreadable: Vec<usize>,
 }
 
+impl Artist {
+    /// Whether all these words are in the name, in any order. Case and accents
+    /// don't matter.
+    #[must_use]
+    pub fn matches(&self, text: &str) -> bool {
+        let name = fold(self.name.as_deref().unwrap_or_default());
+        fold(text)
+            .split_whitespace()
+            .all(|word| name.contains(word))
+    }
+}
+
 impl LibraryTrack {
     /// Where it is on its album, like `2-07` with a disc number or `07` without.
     #[must_use]

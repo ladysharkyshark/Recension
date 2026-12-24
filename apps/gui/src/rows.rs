@@ -20,7 +20,6 @@ pub enum Kind {
     #[default]
     Album,
     Track,
-    Unreadable,
 }
 
 impl Kind {
@@ -41,7 +40,6 @@ impl Kind {
                 ("Length", 65.),
                 ("To fix", 215.),
             ],
-            Self::Unreadable => &[("File", 460.), ("Error", 360.)],
         }
     }
 }
@@ -85,13 +83,6 @@ impl Rows {
                     2 => tag(Key::Title),
                     3 => duration(track.track.audio.duration),
                     _ => track.describe_problems(),
-                }
-            }
-            Kind::Unreadable => {
-                let file = &self.library.unreadable()[position];
-                match column {
-                    0 => file.path.to_string_lossy().into_owned(),
-                    _ => file.error.clone(),
                 }
             }
         };
@@ -153,7 +144,7 @@ impl Rows {
     }
 }
 
-fn names(album: &Album) -> (&str, &str) {
+pub fn names(album: &Album) -> (&str, &str) {
     let title = album.title.as_deref().unwrap_or("No title");
     let artist = album.artist.as_deref().unwrap_or("Various artists");
     (title, artist)
