@@ -131,7 +131,7 @@ fn song(track: &Value) -> Song {
     Song {
         title: track["title"].as_str().unwrap_or_default().to_owned(),
         disc: track["disc"].as_u64().and_then(|disc| disc.try_into().ok()),
-        length: Duration::from_millis(track["ms"].as_u64().unwrap_or_default()),
+        length: Duration::from_secs_f64(track["ms"].as_f64().unwrap_or_default() / 1000.0),
         isrcs: isrcs
             .filter_map(|isrc| isrc.as_str().map(str::to_owned))
             .collect(),
