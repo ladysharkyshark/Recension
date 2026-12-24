@@ -139,10 +139,10 @@ against AccurateRip.
 
 | Job | Library | Candidate crate |
 |---|---|---|
-| FLAC, both encoding and decoding | libFLAC | `flac-bound` or `libflac-sys` |
+| FLAC, both encoding and decoding | libFLAC | `libflac-sys` |
 | Opus | libopusenc | `opusenc` |
-| AVIF | libavif | `libavif` |
-| ALAC decoding | | `symphonia` |
+| AVIF | libavif | `libavif-sys`, because `libavif` can't set `tune` |
+| ALAC, WAV and AIFF decoding | | `symphonia` |
 | Reflinks | | `reflink-copy` |
 | Resampling | | `sincope`, in this workspace |
 | Trash | freedesktop spec | `trash` is unmaintained (5.4.2 is final); wrap or replace it |

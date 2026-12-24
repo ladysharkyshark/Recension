@@ -59,8 +59,10 @@ This is how far the output lags behind the input, at most, if samples come in on
 | 44.1 kHz | 48 kHz | 1.1 ms | 97 ms |
 | 48 kHz | 44.1 kHz | 1.1 ms | 97 ms |
 | 88.2 kHz | 44.1 kHz | 1.1 ms | 41 ms |
+| 88.2 kHz | 48 kHz | | 44 ms |
 | 96 kHz | 48 kHz | 0.6 ms | 37 ms |
 | 176.4 kHz | 44.1 kHz | 1.2 ms | 41 ms |
+| 176.4 kHz | 48 kHz | | 20 ms |
 | 192 kHz | 48 kHz | 0.7 ms | 38 ms |
 | 48 kHz | 16 kHz | | 47 ms |
 
@@ -78,6 +80,7 @@ A test in [`tests/convert.rs`](../tests/convert.rs) checks these numbers.
 | 44.1 kHz | 48 kHz | 160 filter rows | one FFT |
 | 48 kHz | 44.1 kHz | 147 filter rows | one FFT |
 | 96 or 88.2 kHz | half | one halving | one FFT |
+| 88.2 or 176.4 kHz | 48 kHz | not built in | one FFT |
 | 48 kHz | 16 kHz | not possible, there is nothing up to 20 kHz | one FFT |
 | 192 or 176.4 kHz | a quarter | two halvings | one halving, then one FFT |
 
