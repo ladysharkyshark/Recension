@@ -2,16 +2,13 @@
 
 use std::sync::atomic::AtomicBool;
 
-use recension_musicbrainz::{Cache, Client, Pace, Query, SystemClock, Ureq};
+use recension_musicbrainz::{Cache, Client, Query, connect};
 
 #[test]
 #[ignore = "needs a network"]
 fn asks_the_real_one() {
-    let folder = tempfile::tempdir().unwrap();
-    let mut client = Client {
-        web: Ureq::default(),
-        clock: SystemClock,
-        pace: Pace::new(folder.path().join("pace")),
+    let client = Client {
+        api: connect().unwrap(),
         cache: Cache::in_memory().unwrap(),
         refresh: false,
         cancel: &AtomicBool::new(false),
@@ -24,18 +21,19 @@ fn asks_the_real_one() {
     };
     let found = client.search(&query).unwrap();
     let album = found.first().unwrap();
-    let editions = client.editions(&album.group).unwrap();
+    let editions = client.editions(album.group.parse().unwrap()).unwrap();
     let edition = editions
         .iter()
         .find(|edition| edition.id == album.id)
         .unwrap();
-    assert_eq!(client.release(&album.id).unwrap().as_ref(), Some(edition));
+    let id = album.id.parse().unwrap();
+    assert_eq!(client.release(id).unwrap().as_ref(), Some(edition));
 
     let tracks = &edition.discs[0].tracks;
     let lengths: Option<Vec<_>> = tracks.iter().map(|track| track.length).collect();
     let same_lengths = client.search_lengths(&lengths.unwrap()).unwrap();
     assert!(same_lengths.iter().any(|found| found.group == album.group));
 
-    let nothing = "00000000-0000-4000-8000-000000000000";
+    let nothing = "00000000-0000-4000-8000-000000000000".parse().unwrap();
     assert_eq!(client.release(nothing).unwrap(), None);
 }

@@ -1,46 +1,38 @@
-//! Asks MusicBrainz about releases.
+//! Asks MusicBrainz about releases, and keeps the answers.
 //!
-//! MusicBrainz wants [at most one request per second][limit] and is often too
-//! busy to answer. So a [`Client`] waits between requests, tries again when it
-//! should, and keeps every answer in a [`Cache`].
-//!
-//! `musicbrainz_rs` would be the obvious choice for this. As of 0.15.0 it
-//! doesn't escape `&` in searches, fails if a release has a language it doesn't
-//! know, and has no rate limit without async.
-//!
-//! [limit]: https://musicbrainz.org/doc/MusicBrainz_API/Rate_Limiting
+//! [`musicbrainz_api`] does the asking. It also waits between requests, and for as
+//! long as MusicBrainz is busy. This crate adds what Recension needs on top: a
+//! [`Cache`], a way to stop at any time, and the types of [`recension_match`].
 #![forbid(unsafe_code)]
 
-use std::io;
+use std::fmt::Debug;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::thread;
+use std::time::{Duration, SystemTime};
 
+use musicbrainz_api::BlockingClient;
+use musicbrainz_api::config::{ConfigError, Contact, UserAgent};
+use musicbrainz_api::endpoint::Endpoint;
+use musicbrainz_api::ids::Mbid;
+use musicbrainz_api::model;
+use musicbrainz_api::query::{
+    Browse, DiscLookup, Limit, Lookup, ReleaseBrowseInc, ReleaseInc, Search,
+};
+use musicbrainz_api::transport::BlockingTransport;
 use recension_match::Release;
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 
-mod answer;
 mod cache;
-mod pace;
+mod convert;
 mod query;
-mod web;
 
-pub use answer::Found;
 pub use cache::Cache;
-pub use pace::Pace;
+pub use convert::Found;
+pub use musicbrainz_api as api;
+pub use musicbrainz_api_ureq::UreqTransport;
 pub use query::{Link, Query};
-pub use web::{Clock, Reply, SystemClock, Ureq, Web, WebError};
-
-/// How often to ask if MusicBrainz is busy. With the pauses, that takes more than
-/// a minute.
-const TRIES: u32 = 12;
-
-/// How long to wait at most before asking again.
-/// Unless MusicBrainz wants more.
-const LONGEST_PAUSE: Duration = Duration::from_secs(10);
-
-/// If MusicBrainz wants a longer pause than this, someone has to try again later.
-const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Search results change whenever someone adds a release.
 const KEEP_SEARCHES: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -48,28 +40,19 @@ const KEEP_SEARCHES: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Releases rarely change.
 const KEEP_RELEASES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// How many releases to ask for at once. More aren't allowed.
-const PAGE: usize = 100;
-
 /// Why there is no answer. None of these mean that nothing was found.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// It said so too many times in a row.
+    /// It said so for two minutes.
     #[error("MusicBrainz is too busy right now, try again later")]
     Busy,
-    /// It couldn't be reached.
-    #[error("couldn't reach MusicBrainz: {0}")]
-    Unreachable(String),
-    /// It answered with this HTTP status.
-    #[error("MusicBrainz refused the request (HTTP {0})")]
-    Refused(u16),
     /// It answered with something else than expected.
     #[error("couldn't understand MusicBrainz's answer: {0}")]
-    Unexpected(#[from] serde_json::Error),
-    /// The file that keeps the pace couldn't be used.
-    #[error("couldn't keep the pace for MusicBrainz: {0}")]
-    Pace(io::Error),
+    Unexpected(musicbrainz_api::Error),
+    /// It couldn't be reached, or refused the request.
+    #[error("couldn't ask MusicBrainz: {0}")]
+    Failed(musicbrainz_api::Error),
     /// The saved answers couldn't be used.
     #[error("couldn't use the saved answers from MusicBrainz: {0}")]
     Cache(#[from] rusqlite::Error),
@@ -78,15 +61,39 @@ pub enum Error {
     Cancelled,
 }
 
-/// Asks MusicBrainz.
+impl From<musicbrainz_api::Error> for Error {
+    fn from(error: musicbrainz_api::Error) -> Self {
+        match error {
+            musicbrainz_api::Error::RateLimited { .. } => Self::Busy,
+            musicbrainz_api::Error::Decode { .. } => Self::Unexpected(error),
+            _ => Self::Failed(error),
+        }
+    }
+}
+
+/// Connects to MusicBrainz, at the pace it wants. All programs of this user that do
+/// it like this share one pace.
+///
+/// # Errors
+///
+/// Only if there's a mistake in here.
+pub fn connect() -> Result<BlockingClient<UreqTransport>, ConfigError> {
+    let contact = Contact::url(env!("CARGO_PKG_REPOSITORY"));
+    musicbrainz_api_ureq::builder()
+        .user_agent(UserAgent::new(
+            "Recension",
+            env!("CARGO_PKG_VERSION"),
+            contact,
+        )?)
+        .coordinate_across_processes()
+        .build()
+}
+
+/// Asks MusicBrainz, unless there's a saved answer.
 #[derive(Debug)]
-pub struct Client<'a, W, C> {
-    /// How to reach it.
-    pub web: W,
-    /// Tells the time, and waits.
-    pub clock: C,
-    /// Keeps other instances of Recension from asking at the same time.
-    pub pace: Pace,
+pub struct Client<'a, T: BlockingTransport = UreqTransport> {
+    /// The connection, usually from [`connect`].
+    pub api: BlockingClient<T>,
     /// The answers so far.
     pub cache: Cache,
     /// Whether to ask again even if there's a saved answer.
@@ -95,15 +102,28 @@ pub struct Client<'a, W, C> {
     pub cancel: &'a AtomicBool,
 }
 
-impl<W: Web, C: Clock> Client<'_, W, C> {
+/// Some of the editions of an album.
+#[derive(Debug, Serialize, Deserialize)]
+struct Page {
+    /// How many there are on all pages.
+    total: u32,
+    releases: Vec<Release>,
+}
+
+impl<T: BlockingTransport + 'static> Client<'_, T> {
     /// Searches for releases. The best results come first.
     ///
     /// # Errors
     ///
     /// If there is no answer.
-    pub fn search(&mut self, query: &Query) -> Result<Vec<Found>, Error> {
-        let path = format!("release?limit=25&query={}", query::escape(&query.lucene()));
-        let found = self.ask(&path, KEEP_SEARCHES, answer::search)?;
+    pub fn search(&self, query: &Query) -> Result<Vec<Found>, Error> {
+        let query = query.release_query();
+        let question = format!("search {}", query.to_lucene());
+        let search = Search::<model::Release>::new(query);
+        let found = self.ask(&question, KEEP_SEARCHES, search, |page| {
+            let releases = page.items.into_iter();
+            releases.map(|result| result.item.into()).collect()
+        })?;
         Ok(found.unwrap_or_default())
     }
 
@@ -114,39 +134,55 @@ impl<W: Web, C: Clock> Client<'_, W, C> {
     /// # Errors
     ///
     /// If there is no answer.
-    pub fn search_lengths(&mut self, lengths: &[Duration]) -> Result<Vec<Found>, Error> {
+    pub fn search_lengths(&self, lengths: &[Duration]) -> Result<Vec<Found>, Error> {
         let Some(contents) = query::table_of_contents(lengths) else {
             return Ok(Vec::new());
         };
-        let path = format!(
-            "discid/-?cdstubs=no&media-format=all&inc=release-groups+artist-credits&toc={contents}"
-        );
-        let found = self.ask(&path, KEEP_SEARCHES, answer::search)?;
+        let question = format!("lengths {contents}");
+        let lookup = DiscLookup::by_toc(contents)
+            .cdstubs(false)
+            .all_media_formats()
+            .with(ReleaseInc::ReleaseGroups)
+            .with(ReleaseInc::ArtistCredits);
+        let found = self.ask(&question, KEEP_SEARCHES, lookup, |result| {
+            let releases = result.releases().iter().cloned();
+            releases.map(Found::from).collect()
+        })?;
         Ok(found.unwrap_or_default())
     }
 
-    /// All editions of an album, with their tracks. The ID is that of its
-    /// release group.
+    /// All editions of an album, with their tracks.
     ///
     /// # Errors
     ///
     /// If there is no answer.
-    pub fn editions(&mut self, group: &str) -> Result<Vec<Release>, Error> {
+    pub fn editions(&self, group: Mbid<model::ReleaseGroup>) -> Result<Vec<Release>, Error> {
         let mut releases = Vec::new();
         loop {
-            let path = format!(
-                "release?release-group={}&inc=recordings+media+labels+artist-credits+isrcs+release-groups&limit={PAGE}&offset={}",
-                query::escape(group),
-                releases.len(),
-            );
-            let Some(page) = self.ask(&path, KEEP_RELEASES, answer::page)? else {
-                return Ok(releases);
-            };
-            // There can be fewer than asked for, because of their many tracks.
-            let is_last = page.releases.is_empty();
-            releases.extend(page.releases);
-            if is_last || releases.len() >= page.total {
-                return Ok(releases);
+            let offset = u32::try_from(releases.len()).unwrap_or(u32::MAX);
+            let question = format!("editions {group} {offset}");
+            let browse = Browse::<model::Release>::by(group)
+                .with(ReleaseBrowseInc::Recordings)
+                .with(ReleaseBrowseInc::Media)
+                .with(ReleaseBrowseInc::Labels)
+                .with(ReleaseBrowseInc::ArtistCredits)
+                .with(ReleaseBrowseInc::Isrcs)
+                .with(ReleaseBrowseInc::ReleaseGroups)
+                .limit(Limit::MAX)
+                .offset(offset);
+            let page = self.ask(&question, KEEP_RELEASES, browse, |page| Page {
+                total: page.count,
+                releases: page.items.into_iter().map(convert::release).collect(),
+            })?;
+            // A page can have fewer than we asked for, because of their many tracks.
+            match page {
+                Some(page) if !page.releases.is_empty() => {
+                    releases.extend(page.releases);
+                    if releases.len() >= page.total as usize {
+                        return Ok(releases);
+                    }
+                }
+                _ => return Ok(releases),
             }
         }
     }
@@ -158,83 +194,68 @@ impl<W: Web, C: Clock> Client<'_, W, C> {
     /// # Errors
     ///
     /// If there is no answer.
-    pub fn release(&mut self, id: &str) -> Result<Option<Release>, Error> {
-        let path = format!(
-            "release/{}?inc=recordings+media+labels+artist-credits+isrcs+release-groups",
-            query::escape(id)
-        );
-        self.ask(&path, KEEP_RELEASES, answer::release)
+    pub fn release(&self, id: Mbid<model::Release>) -> Result<Option<Release>, Error> {
+        let lookup = Lookup::new(id)
+            .with(ReleaseInc::Recordings)
+            .with(ReleaseInc::Media)
+            .with(ReleaseInc::Labels)
+            .with(ReleaseInc::ArtistCredits)
+            .with(ReleaseInc::Isrcs)
+            .with(ReleaseInc::ReleaseGroups);
+        let question = format!("release {id}");
+        self.ask(&question, KEEP_RELEASES, lookup, convert::release)
     }
 
     /// The saved answer, or a new one. `None` means that the thing in question
     /// doesn't exist.
-    fn ask<T: Serialize + DeserializeOwned>(
-        &mut self,
-        path: &str,
+    fn ask<E, A>(
+        &self,
+        question: &str,
         keep: Duration,
-        read: impl Fn(&[u8]) -> serde_json::Result<T>,
-    ) -> Result<Option<T>, Error> {
+        endpoint: E,
+        convert: impl FnOnce(E::Output) -> A,
+    ) -> Result<Option<A>, Error>
+    where
+        E: Endpoint + Send + 'static,
+        E::Output: Send,
+        A: Serialize + DeserializeOwned,
+    {
         if !self.refresh
-            && let Some(saved) = self.cache.get(path, self.clock.now(), keep)?
+            && let Some(saved) = self.cache.get(question, SystemTime::now(), keep)?
             // A later version may save something else.
             && let Ok(answer) = serde_json::from_slice(&saved)
         {
             return Ok(answer);
         }
-        let answer = match self.fetch(path)? {
-            Some(body) => Some(read(&body)?),
-            None => None,
+        let answer = match self.fetch(endpoint) {
+            Ok(output) => Some(convert(output)),
+            Err(Error::Failed(error)) if error.is_not_found() => None,
+            Err(error) => return Err(error),
         };
-        let saved = serde_json::to_vec(&answer)?;
-        self.cache.put(path, self.clock.now(), &saved)?;
+        let saved = serde_json::to_vec(&answer).expect("it's only text and numbers");
+        self.cache.put(question, SystemTime::now(), &saved)?;
         Ok(answer)
     }
 
-    fn fetch(&self, path: &str) -> Result<Option<Vec<u8>>, Error> {
-        let url = format!("https://musicbrainz.org/ws/2/{path}&fmt=json");
-        let mut lost = 0;
-        for attempt in 1..=TRIES {
-            let reply = self
-                .pace
-                .next(&self.clock, self.cancel, || self.web.get(&url))?;
-            let mut pause = LONGEST_PAUSE.min(Duration::from_secs(1) * attempt);
-            match reply {
-                Ok(Reply {
-                    status: 200, body, ..
-                }) => return Ok(Some(body)),
-                Ok(Reply { status: 404, .. }) => return Ok(None),
-                Ok(Reply {
-                    status: 429 | 500..=599,
-                    retry_after,
-                    ..
-                }) => {
-                    pause = pause.max(retry_after.unwrap_or_default());
-                    if pause > PATIENCE {
-                        break;
-                    }
-                }
-                Ok(Reply { status, .. }) => return Err(Error::Refused(status)),
-                // Losing a connection or two is normal. More means that there's
-                // no network.
-                Err(error) => {
-                    lost += 1;
-                    if lost == 3 {
-                        return Err(Error::Unreachable(error.0));
-                    }
-                }
+    /// Asks on another thread, because it can take minutes and there's no way to
+    /// interrupt it. If someone does, that thread ends on its own.
+    fn fetch<E>(&self, endpoint: E) -> Result<E::Output, Error>
+    where
+        E: Endpoint + Send + 'static,
+        E::Output: Send,
+    {
+        let (sender, receiver) = mpsc::channel();
+        let api = self.api.clone();
+        thread::spawn(move || sender.send(api.execute(&endpoint)));
+        loop {
+            if self.cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
             }
-            if attempt < TRIES {
-                pace::sleep(&self.clock, self.cancel, pause)?;
+            match receiver.recv_timeout(Duration::from_millis(100)) {
+                Ok(result) => return Ok(result?),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => unreachable!("it always sends a result"),
             }
         }
-        Err(Error::Busy)
-    }
-}
-
-fn is_cancelled(cancel: &AtomicBool) -> Result<(), Error> {
-    if cancel.load(Ordering::Relaxed) {
-        Err(Error::Cancelled)
-    } else {
-        Ok(())
     }
 }

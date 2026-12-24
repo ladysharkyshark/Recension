@@ -2,7 +2,7 @@
 name = "recension-musicbrainz"
 version = "0.0.0"
 edition = "2024"
-description = "Asks MusicBrainz about releases, slowly, and remembers the answers"
+description = "Asks MusicBrainz about releases, and remembers the answers"
 repository = "https://github.com/ladysharkyshark/Recension"
 publish = false
 
@@ -10,12 +10,13 @@ publish = false
 workspace = true
 
 [dependencies]
+musicbrainz-api = { version = "0.5.7", features = ["cross-process"] }
+musicbrainz-api-ureq = "0.2.2"
 recension-match = { path = "../match" }
 rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 thiserror = "2.0.24"
-ureq = { version = "3.6.0", default-features = false, features = ["gzip", "platform-verifier", "rustls"] }
 
 [dev-dependencies]
 tempfile = "3.27.0"

@@ -56,7 +56,7 @@ Bit depth is separate: a 24-bit file at 44.1 or 48kHz becomes 16-bit without res
       lyrics     lrcmux client, sidecar and embedded lyrics
       index      SQLite database
       match      compares an album with MusicBrainz releases and picks one. No I/O
-      musicbrainz  asks MusicBrainz for releases, and keeps the answers
+      musicbrainz  asks MusicBrainz about releases with `musicbrainz-api`, keeps the answers
       engine     plans and runs operations, emits progress events
       testkit    fakes and fixture generators
       sincope    resampler, published to crates.io; knows nothing about the app
@@ -111,10 +111,10 @@ Preferred countries settle ties (US and worldwide, unless changed), then the ear
 date. Videos in a set don't count as missing. A release without lengths or a barcode is
 unknown, not wrong.
 
-MusicBrainz allows one request per second on average, and often says that it's busy
-even then. So all frontends share one pace through a file, requests are repeated for
-about a minute, and "busy" is never taken for "nothing found". Answers are kept in
-`~/.cache/recension`: searches for 7 days, releases for 30. We send it titles, artists,
+The `musicbrainz-api` crate talks to MusicBrainz. It waits two seconds between requests,
+shares that pace between all our programs, and tries for up to two minutes when
+MusicBrainz is busy. "Busy" is never taken for "nothing found". On top of that, answers are
+kept in `~/.cache/recension`: searches for 7 days, releases for 30. We send titles, artists,
 barcodes, track lengths and release IDs, and nothing else from the files.
 
 ## Import

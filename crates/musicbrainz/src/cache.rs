@@ -80,3 +80,31 @@ fn seconds(time: SystemTime) -> u64 {
         .unwrap_or_default()
         .as_secs()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_answers_expire() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("answers");
+        let now = SystemTime::now();
+        let hour = Duration::from_secs(60 * 60);
+        let cache = Cache::open(&path).unwrap();
+        cache.put("a", now, b"1").unwrap();
+        cache.put("old", now - 24 * 31 * hour, b"2").unwrap();
+        let get = |question, now| cache.get(question, now, hour).unwrap();
+        assert_eq!(get("a", now + hour / 2).as_deref(), Some(&b"1"[..]));
+        assert_eq!(get("a", now + 2 * hour), None);
+        assert_eq!(get("b", now), None);
+
+        // The next time, the oldest ones are deleted.
+        let rows = |cache: &Cache| -> u32 {
+            let count = "SELECT count(*) FROM answer";
+            cache.db.query_row(count, [], |row| row.get(0)).unwrap()
+        };
+        assert_eq!(rows(&cache), 2);
+        assert_eq!(rows(&Cache::open(&path).unwrap()), 1);
+    }
+}
