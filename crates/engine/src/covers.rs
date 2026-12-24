@@ -22,6 +22,10 @@ use crate::files::{Disk, Files};
 /// Increase this whenever the small versions would look different than before.
 const VERSION: u32 = 1;
 
+/// Every cover is also kept at this size. Smaller ones are made from it, so that
+/// each original has to be read only once.
+const MEDIUM: u32 = 512;
+
 /// High enough that nobody sees a difference at these sizes.
 const QUALITY: u8 = 92;
 
@@ -92,23 +96,45 @@ impl Covers {
         first_error.map_or(Ok(None), Err)
     }
 
+    /// Makes sure that [`get`](Self::get) will be fast.
+    ///
+    /// # Errors
+    ///
+    /// Like `get`.
+    pub fn prepare(&self, sources: &[CoverSource], size: u32) -> Result<(), Error> {
+        let is_ready = |source| self.cached(source, size).is_some_and(|file| file.exists());
+        if sources.iter().any(is_ready) {
+            return Ok(());
+        }
+        self.get(sources, size).map(drop)
+    }
+
     fn get_one(&self, source: &CoverSource, size: u32) -> Result<Option<RgbImage>, Error> {
-        let cached = self
-            .key(source)
-            .map(|key| self.cache.join(format!("{key:016x}-{size}.jpg")));
+        let cached = self.cached(source, size);
         if let Some(picture) = cached.as_deref().and_then(|file| image::open(file).ok()) {
             return Ok(Some(picture.into_rgb8()));
         }
 
-        let Some(original) = self.read(source)? else {
+        let larger = if size < MEDIUM {
+            self.get_one(source, MEDIUM)?.map(DynamicImage::from)
+        } else {
+            self.read(source)?.as_deref().map(decode).transpose()?
+        };
+        let Some(larger) = larger else {
             return Ok(None);
         };
-        let picture = shrink(decode(&original)?, size);
+        let picture = shrink(larger, size);
         if let Some(file) = cached {
             // Without a cache everything still works, only slower.
             let _ = save(&picture, &file);
         }
         Ok(Some(picture))
+    }
+
+    /// Where the small version is or would be.
+    fn cached(&self, source: &CoverSource, size: u32) -> Option<PathBuf> {
+        let key = self.key(source)?;
+        Some(self.cache.join(format!("{key:016x}-{size}.jpg")))
     }
 
     /// The content of the original image file.
@@ -166,7 +192,7 @@ impl Covers {
     }
 }
 
-/// Undoes the naming from [`Covers::get_one`]. Other files aren't ours.
+/// Undoes the naming from [`Covers::cached`]. Other files aren't ours.
 fn key_of(name: &str) -> Option<u64> {
     let (key, size) = name.strip_suffix(".jpg")?.split_once('-')?;
     size.parse::<u32>().ok()?;

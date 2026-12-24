@@ -106,7 +106,34 @@ fn works_while_the_library_is_away() {
     let music = setup.folder.path().join("music");
     fs::rename(&music, setup.folder.path().join("away")).unwrap();
     assert_looks(&setup, RED, (100, 100));
-    assert!(matches!(setup.get(50), Err(Error::Io(_))));
+    // It can still make smaller ones, but not larger ones.
+    assert_eq!(setup.get(50).unwrap().unwrap().dimensions(), (50, 50));
+    assert!(matches!(setup.get(1000), Err(Error::Io(_))));
+}
+
+#[test]
+fn prepares_covers() {
+    let setup = Setup::new(&[
+        ("1.flac", &Flac::default().build()),
+        ("cover.png", &png(400, 400, RED)),
+    ]);
+    let library = setup.engine.library().unwrap();
+    let sources = library.cover_sources(&library.albums()[0]);
+    setup
+        .engine
+        .covers()
+        .unwrap()
+        .prepare(&sources, 100)
+        .unwrap();
+    assert_eq!(setup.cached(), 2);
+    fs::remove_file(setup.folder.path().join("music/cover.png")).unwrap();
+    setup
+        .engine
+        .covers()
+        .unwrap()
+        .prepare(&sources, 100)
+        .unwrap();
+    assert_looks(&setup, RED, (100, 100));
 }
 
 #[test]
@@ -118,12 +145,12 @@ fn notices_a_new_cover_and_forgets_the_old_one() {
     setup.look();
     setup.write("cover.png", &png(300, 300, BLUE));
     assert_looks(&setup, BLUE, (100, 100));
-    assert_eq!(setup.cached(), 2);
+    assert_eq!(setup.cached(), 4);
 
     let other = setup.folder.path().join("covers/notes.txt");
     fs::write(&other, "not ours").unwrap();
     setup.engine.covers().unwrap().clean().unwrap();
-    assert_eq!(setup.cached(), 2);
+    assert_eq!(setup.cached(), 3);
     assert!(other.exists());
     assert_looks(&setup, BLUE, (100, 100));
 }
