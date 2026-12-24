@@ -112,7 +112,7 @@ date. Videos in a set don't count as missing. A release without lengths or a bar
 unknown, not wrong.
 
 The `musicbrainz-api` crate talks to MusicBrainz. It waits two seconds between requests,
-shares that pace between all our programs, and tries for up to two minutes when
+shares that pace between all our programs, and tries for up to ten minutes when
 MusicBrainz is busy. "Busy" is never taken for "nothing found". On top of that, answers are
 kept in `~/.cache/recension`: searches for 7 days, releases for 30. We send titles, artists,
 barcodes, track lengths and release IDs, and nothing else from the files.

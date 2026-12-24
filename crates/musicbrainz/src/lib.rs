@@ -40,6 +40,11 @@ const KEEP_SEARCHES: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Releases rarely change.
 const KEEP_RELEASES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
+/// How long to keep trying when MusicBrainz is busy. It often refuses half of all
+/// requests, and `musicbrainz_api` doubles its pause each time, up to a minute. With
+/// its usual limit of two minutes, 1.5% of requests would fail.
+const PATIENCE: Duration = Duration::from_secs(10 * 60);
+
 /// How often to ask again after a connection broke in the middle. `musicbrainz_api`
 /// only does that if there was no connection at all.
 const LOST_CONNECTIONS: u32 = 2;
@@ -48,7 +53,7 @@ const LOST_CONNECTIONS: u32 = 2;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// It said so for two minutes.
+    /// It said so for ten minutes.
     #[error("MusicBrainz is too busy right now, try again later")]
     Busy,
     /// It answered with something else than expected.
@@ -89,6 +94,7 @@ pub fn connect() -> Result<BlockingClient<UreqTransport>, ConfigError> {
             env!("CARGO_PKG_VERSION"),
             contact,
         )?)
+        .deadline(PATIENCE)
         .coordinate_across_processes()
         .build()
 }
