@@ -14,8 +14,8 @@
 //!
 //! Everything is chosen by types, so it is settled when your program compiles:
 //!
-//! - [`Resampler`] has the sample rates and the quality. [`Fast`] is the default,
-//!   and [`Full`] also keeps the range above 20 kHz clean.
+//! - [`Resampler`] has the sample rates and the quality. [`Full`] is the default,
+//!   and [`LowLatency`] is for live audio.
 //! - [`Channels`] converts stereo and more.
 //! - [`convert!`] adds other rates, or your own [quality](quality::Quality).
 //!
@@ -62,5 +62,5 @@ pub mod window;
 
 pub use channels::Channels;
 pub use convert::Resampler;
-pub use quality::{Fast, Full};
+pub use quality::{Full, LowLatency};
 pub use stage::{Progress, Stage};
