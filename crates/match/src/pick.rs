@@ -20,7 +20,7 @@ const GOOD: f64 = 0.85;
 const SAME_ALBUM: f64 = 0.1;
 
 /// Editions that are this close are equally good.
-const CLOSE: f64 = 0.25;
+const CLOSE: f64 = 0.1;
 
 /// What to prefer when several editions fit equally well.
 #[derive(Clone, Debug, PartialEq, Eq)]
