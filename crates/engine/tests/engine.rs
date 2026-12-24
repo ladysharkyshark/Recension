@@ -2,14 +2,18 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
+use std::io::Cursor;
 use std::os::unix::fs::{MetadataExt, symlink};
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
+use image::{ImageFormat, RgbImage};
 use recension_engine::config::{Config, FirstPage, Theme};
 use recension_engine::core::library::Filter;
+use recension_engine::core::lossy::Settings;
 use recension_engine::files::{Disk, Files, Item, ItemKind};
+use recension_engine::lossy::{self, Doubt, run::Summary};
 use recension_engine::scan::{Event, Options};
 use recension_engine::{Engine, Error};
 use recension_testkit::flac::Flac;
@@ -198,4 +202,128 @@ fn dropping_a_scan_stops_it() {
     // Whatever it managed to do, the next one still works.
     engine.scan(Options::default()).finish().unwrap();
     assert_eq!(engine.library().unwrap().tracks().len(), 2);
+}
+
+/// Runs the plan with the real encoders. These tests never need the trash, because
+/// that would be the one of whoever runs them.
+fn update_lossy(engine: &Engine, folder: &Path) -> Summary {
+    let running = engine.plan_lossy(folder.to_owned(), Settings::default());
+    let prepared = running.finish().unwrap().unwrap();
+    assert_eq!(prepared.plan().removals(), 0);
+    prepared.run().finish().unwrap()
+}
+
+#[test]
+fn makes_a_real_lossy_copy() {
+    let Setup { folder, engine } = setup();
+    let library = folder.path().join("music");
+    let song = Flac::default().comments(["TITLE=One"]);
+    let sound = song.clone().sound(&[0; 2 * 44_100]).build();
+    fs::write(library.join("Album/1.flac"), sound).unwrap();
+    let mut cover = Cursor::new(Vec::new());
+    RgbImage::new(30, 30)
+        .write_to(&mut cover, ImageFormat::Png)
+        .unwrap();
+    fs::write(library.join("Album/cover.png"), cover.into_inner()).unwrap();
+    let before = everything_in(&library);
+
+    let copy = folder.path().join("copy");
+    fs::create_dir(&copy).unwrap();
+    let summary = update_lossy(&engine, &copy);
+    // The other song has no sound.
+    let failed: Vec<_> = summary.failures.iter().map(|(file, _)| file).collect();
+    assert_eq!(failed, [Path::new("Album/2.opus")]);
+    assert_eq!((summary.encoded, summary.copied), (2, 2));
+    let files: Vec<_> = everything_in(&copy).into_keys().collect();
+    let expected = [
+        "Album",
+        "Album/1.lrc",
+        "Album/1.opus",
+        "Album/cover.avif",
+        "notes",
+    ];
+    assert_eq!(files, expected.map(|file| copy.join(file)));
+    let song = fs::read(copy.join("Album/1.opus")).unwrap();
+    assert!(song.starts_with(b"OggS"));
+    assert!(song.windows(9).any(|part| part == b"TITLE=One"));
+    assert_eq!(everything_in(&library), before);
+
+    // Only what failed is tried again.
+    let again = update_lossy(&engine, &copy);
+    assert_eq!((again.encoded, again.copied), (0, 0));
+    assert_eq!(again.failures.len(), 1);
+}
+
+#[test]
+fn refuses_bad_folders_for_the_lossy_copy() {
+    let Setup { folder, engine } = setup();
+    let plan = |path: &str| {
+        let folder = folder.path().join(path);
+        engine.plan_lossy(folder, Settings::default()).finish()
+    };
+    for path in [
+        "music",
+        "music/copy",
+        "",
+        "data",
+        "data/recension",
+        "covers",
+    ] {
+        let error = plan(path).unwrap_err();
+        assert!(
+            matches!(error, Error::Lossy(lossy::Error::Overlap(_))),
+            "{path}: {error}"
+        );
+    }
+    for path in ["missing", "file"] {
+        fs::write(folder.path().join("file"), "").unwrap();
+        let error = plan(path).unwrap_err();
+        assert!(
+            matches!(error, Error::Lossy(lossy::Error::NoFolder { .. })),
+            "{error}"
+        );
+        assert!(!folder.path().join("missing").exists());
+    }
+
+    fs::create_dir(folder.path().join("copy")).unwrap();
+    let first = plan("copy").unwrap();
+    let error = plan("copy").unwrap_err();
+    assert!(matches!(error, Error::Lossy(lossy::Error::Busy)), "{error}");
+    drop(first);
+    plan("copy").unwrap();
+}
+
+#[test]
+fn asks_again_if_something_looks_wrong() {
+    let Setup { folder, engine } = setup();
+    let copy = folder.path().join("copy");
+    fs::create_dir(&copy).unwrap();
+    let doubts = || {
+        let running = engine.plan_lossy(copy.clone(), Settings::default());
+        running.finish().unwrap().unwrap().doubts()
+    };
+    assert_eq!(doubts(), []);
+    update_lossy(&engine, &copy);
+    assert_eq!(doubts(), []);
+
+    fs::write(copy.join("holiday.jpg"), "").unwrap();
+    let removals = Doubt::RemovesALot {
+        removals: 1,
+        files: 3,
+    };
+    assert_eq!(doubts(), [removals]);
+    // It isn't mounted anymore.
+    fs::remove_dir_all(&copy).unwrap();
+    fs::create_dir(&copy).unwrap();
+    assert_eq!(doubts(), [Doubt::CopyIsGone]);
+}
+
+#[test]
+fn ignores_the_trash_of_a_disk() {
+    let Setup { folder, engine } = setup();
+    let trash = folder.path().join("music/.Trash-1000/files");
+    fs::create_dir_all(&trash).unwrap();
+    fs::write(trash.join("old.flac"), "").unwrap();
+    let summary = engine.scan(Options::default()).finish().unwrap();
+    assert_eq!(summary.files, 5);
 }
