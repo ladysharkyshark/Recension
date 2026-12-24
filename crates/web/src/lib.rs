@@ -87,15 +87,8 @@ pub trait Transport {
 /// Makes the usual connection.
 #[must_use]
 pub fn connect() -> Agent {
-    let name = concat!(
-        "Recension/",
-        env!("CARGO_PKG_VERSION"),
-        " ( ",
-        env!("CARGO_PKG_REPOSITORY"),
-        " )"
-    );
     Agent::config_builder()
-        .user_agent(name)
+        .user_agent(concat!("Recension/", env!("CARGO_PKG_VERSION")))
         .http_status_as_error(false)
         .timeout_global(Some(TIMEOUT))
         .build()
