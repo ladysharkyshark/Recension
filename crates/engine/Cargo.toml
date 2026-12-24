@@ -14,10 +14,11 @@ recension-core = { path = "../core" }
 recension-index = { path = "../index" }
 recension-tags = { path = "../tags" }
 serde = { version = "1.0.230", features = ["derive"] }
+tempfile = "3.27.0"
 thiserror = "2.0.24"
 toml = "1.2.3"
+toml_edit = "0.25.22"
 
 [dev-dependencies]
 proptest = "1.12.0"
 recension-testkit = { path = "../testkit" }
-tempfile = "3.27.0"

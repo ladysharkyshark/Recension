@@ -9,14 +9,16 @@ A music library manager in Rust, with a GUI and a CLI over one shared engine. Ea
 It can scan a library and show what's missing. It doesn't change any music yet.
 
 ```sh
-mkdir -p ~/.config/recension
-echo 'library = "/path/to/your/music"' > ~/.config/recension/config.toml
 cargo install --path apps/cli
 cargo install --path apps/gui
+recension config library /path/to/your/music
 ```
 
 `recension-gui` opens a window. `recension` opens a prompt, and `recension --help`
 lists the commands for scripts.
+
+The settings are in `~/.config/recension/config.toml`. You can edit that file, or use
+`recension config`, which leaves your comments alone.
 
 ## The rest
 

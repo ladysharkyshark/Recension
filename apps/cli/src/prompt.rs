@@ -15,6 +15,7 @@ const HELP: &str = "\
   t [WORDS]  list tracks
   w ID       show everything about an album or a track, like: w a12
   p          count problems
+  c          show the settings, or change one, like: c theme dark
   h          this list
   q          quit
 

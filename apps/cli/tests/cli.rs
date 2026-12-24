@@ -228,3 +228,38 @@ fn stops_quietly_when_nobody_reads() {
     assert!(output.status.success(), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
 }
+
+#[test]
+fn changes_settings() {
+    let home = Home::empty();
+    fs::create_dir_all(home.path().join("my music")).unwrap();
+    assert!(home.fail(&["config"]).contains("no music folder yet"));
+    let shown = home.ask(&["config", "library", "~/my music"]);
+    let library = home.path().join("my music");
+    let expected = |page, theme| {
+        let library = library.display();
+        format!("library     {library}\nfirst-page  {page}\ntheme       {theme}\n")
+    };
+    assert_eq!(shown, expected("albums", "system"));
+
+    let (out, errors) = home.type_in("c first-page to-fix\nc theme purple\n");
+    assert!(out.ends_with(&expected("to-fix", "system")), "{out}");
+    assert!(errors.contains("system, light, dark"), "{errors}");
+    assert_eq!(home.ask(&["config"]), expected("to-fix", "system"));
+
+    assert!(
+        home.fail(&["config", "library", "~/none"])
+            .contains("no folder at")
+    );
+    assert_eq!(home.ask(&["config"]), expected("to-fix", "system"));
+}
+
+/// The prompt splits at spaces, and has to use the new folder from then on.
+#[test]
+fn the_prompt_can_switch_libraries() {
+    let home = Home::with_music();
+    home.write("other music/1.flac", &Flac::default().build());
+    let (out, _) = home.type_in("s\nc library ~/other music\ns\nt\n");
+    assert!(out.contains("1 file: 1 new, 0 changed, 5 gone"), "{out}");
+    assert!(out.ends_with("\n1 track\n"), "{out}");
+}

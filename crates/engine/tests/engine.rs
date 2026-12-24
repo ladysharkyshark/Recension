@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, SystemTime};
 
-use recension_engine::config::Config;
+use recension_engine::config::{Config, FirstPage, Theme};
 use recension_engine::core::library::Filter;
 use recension_engine::files::{Disk, Files, Item, ItemKind};
 use recension_engine::scan::{Event, Options};
@@ -36,6 +36,8 @@ fn setup() -> Setup {
     let config = Config {
         library,
         index: folder.path().join("data/recension/index.db"),
+        first_page: FirstPage::default(),
+        theme: Theme::default(),
     };
     Setup {
         engine: Engine::new(config).unwrap(),
@@ -158,6 +160,8 @@ fn refuses_to_put_the_index_into_the_library() {
         Engine::new(Config {
             library: folder.path().join(library),
             index: folder.path().join(index),
+            first_page: FirstPage::default(),
+            theme: Theme::default(),
         })
     };
     assert!(matches!(

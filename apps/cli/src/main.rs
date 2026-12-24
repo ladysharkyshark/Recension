@@ -7,7 +7,6 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use clap::Parser;
-use recension_engine::Engine;
 use recension_engine::config::{Config, Folders};
 
 mod command;
@@ -16,7 +15,9 @@ mod output;
 mod prompt;
 mod session;
 
+use command::Command;
 use interrupt::Interrupt;
+use output::human;
 use session::Session;
 
 /// Looks after your music library.
@@ -26,7 +27,7 @@ use session::Session;
 #[command(name = "recension", version)]
 struct Args {
     #[command(subcommand)]
-    command: Option<command::Command>,
+    command: Option<Command>,
 }
 
 fn main() -> ExitCode {
@@ -44,9 +45,17 @@ fn main() -> ExitCode {
 
 fn run(args: Args) -> anyhow::Result<()> {
     let folders = Folders::from_env()?;
-    let config = Config::load(&folders.config_file(), &folders)?;
-    let mut session = Session::new(Engine::new(config)?, Interrupt::new()?);
     let mut out = io::BufWriter::new(io::stdout().lock());
+    // This one has to work without settings, or with mistakes in them.
+    if let Some(Command::Config {
+        change: Some(change),
+    }) = args.command
+    {
+        let config = Config::change(&folders.config_file(), &folders, &change.into())?;
+        human::settings(&mut out, &config)?;
+        return Ok(out.flush()?);
+    }
+    let mut session = Session::new(folders, Interrupt::new()?)?;
     match args.command {
         Some(command) => session.run(command, &mut out)?,
         None => prompt::run(&mut session, &mut out)?,
