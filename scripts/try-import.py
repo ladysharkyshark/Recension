@@ -95,7 +95,7 @@ def main():
             process.wait(timeout=random.uniform(0.2, max(1.0, duration / 3)) + kills * 0.3)
             if kills >= 5:
                 break
-            # It was too fast, so start over with an album in the way.
+            # It was done before we could stop it. Try the next one anyway.
             kills += 1
         except subprocess.TimeoutExpired:
             process.kill()
