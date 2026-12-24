@@ -1,0 +1,16 @@
+[package]
+name = "recension-core"
+version = "0.0.0"
+edition = "2024"
+description = "Recension's rules for tags, albums, problems and search"
+repository = "https://github.com/ladysharkyshark/Recension"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+unicode-normalization = "0.1.26"
+
+[dev-dependencies]
+proptest = "1.12.0"

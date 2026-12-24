@@ -1,0 +1,23 @@
+//! Recension's rules, without any I/O.
+//!
+//! Something else finds and reads the files. This crate takes the results and
+//! works out what they mean:
+//!
+//! | Module | Question it answers |
+//! |---|---|
+//! | [`file`] | What kind of file is this, judging by its name? |
+//! | [`tags`] | What do a file's tags say? |
+//! | [`track`] | What do we know about one audio file? |
+//! | [`problem`] | What is missing or wrong? |
+//! | [`library`] | Which tracks form an album, and which ones match a search? |
+//! | [`text`] | When do two pieces of text count as the same? |
+//!
+//! [`Library::new`](library::Library::new) is the way in.
+#![forbid(unsafe_code)]
+
+pub mod file;
+pub mod library;
+pub mod problem;
+pub mod tags;
+pub mod text;
+pub mod track;
