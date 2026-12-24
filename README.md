@@ -6,7 +6,8 @@ A music library manager in Rust, with a GUI and a CLI over one shared engine. Ea
 
 ## Trying it
 
-It can scan a library, show what's missing, and make a small copy of it for a phone.
+It can scan a library, show what's missing, find releases on MusicBrainz, and make a
+small copy for a phone.
 It doesn't change any music in the library yet.
 
 ```sh
@@ -32,6 +33,18 @@ The window has a page for the same thing.
 Then copy that folder to the phone, for example with `rsync --exclude='.Trash-*'`.
 Use a folder only for this, because `sync` moves everything it doesn't recognise to
 the trash, after asking.
+
+It can also find out which MusicBrainz release each album is:
+
+```sh
+recension match                  # all albums that have no release ID yet
+recension match a12              # compare one album with all its editions
+recension match ~/Downloads/new  # any folder with music
+recension release a12 https://musicbrainz.org/release/…
+```
+
+It remembers the releases, but doesn't write them into the files yet. For this it sends
+titles, artists, barcodes, track lengths and release IDs to MusicBrainz.
 
 The settings are in `~/.config/recension/config.toml`. You can edit that file, or use the
 window or `recension config`, which leave your comments alone.

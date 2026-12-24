@@ -1,5 +1,6 @@
 //! For people.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::Path;
@@ -11,6 +12,10 @@ use recension_engine::core::problem::ProblemKind;
 use recension_engine::core::tags::{Entry, Key};
 use recension_engine::core::text::{count, duration, printable};
 use recension_engine::lossy::run;
+use recension_engine::matching::releases::compare::Pair;
+use recension_engine::matching::releases::pick::{Candidate, Verdict};
+use recension_engine::matching::releases::release::Release;
+use recension_engine::matching::{self, Matched, Pick};
 use recension_engine::scan::Summary;
 use unicode_width::UnicodeWidthStr;
 
@@ -19,6 +24,9 @@ use crate::command::Id;
 /// Columns don't get wider than this. Longer text sticks out instead, so that
 /// one long title doesn't push everything else off the screen.
 const WIDEST_COLUMN: usize = 40;
+
+/// How many editions of an album to show. Famous ones have hundreds.
+const EDITIONS: usize = 5;
 
 pub fn summary(out: &mut impl Write, summary: &Summary) -> io::Result<()> {
     for warning in summary.warnings() {
@@ -145,6 +153,7 @@ pub fn settings(out: &mut impl Write, config: &Config) -> io::Result<()> {
             &config.lossy_copy.as_deref().map_or("-".into(), path),
         ],
         ["lossy-bitrate", &config.lossy_bitrate.to_string()],
+        ["countries", &optional(Some(&config.countries.join(" ")))],
     ];
     table(out, settings.map(|row| row.map(str::to_owned)))
 }
@@ -189,6 +198,189 @@ pub fn lossy_summary(out: &mut impl Write, summary: &run::Summary) -> io::Result
         writeln!(out, "Couldn't update {}: {}", path(file), printable(error))?;
     }
     writeln!(out, "The lossy copy: {summary}")
+}
+
+/// Prints the releases of all albums that have none in their files, or where someone
+/// chose another one.
+pub fn picks(
+    out: &mut impl Write,
+    library: &Library,
+    picks: &HashMap<usize, Pick>,
+    summary: &matching::Summary,
+) -> io::Result<()> {
+    let mut positions: Vec<_> = picks.keys().copied().collect();
+    positions.sort_unstable();
+    let rows = positions.iter().map(|position| {
+        let album = &library.albums()[*position];
+        let pick = &picks[position];
+        [
+            Id::Album(*position).to_string(),
+            optional(album.artist.as_deref()),
+            optional(album.title.as_deref()),
+            optional(pick.release.as_ref().map(release).as_deref()),
+            verdict(pick.verdict, pick.is_chosen),
+        ]
+    });
+    table(out, rows)?;
+    for (title, error) in &summary.failures {
+        writeln!(out, "Skipped {}: {}", printable(title), printable(error))?;
+    }
+    let found = picks.values().filter(|pick| pick.release.is_some()).count();
+    let doubtful = picks
+        .values()
+        .filter(|pick| pick.release.is_some() && pick.verdict.needs_attention());
+    writeln!(
+        out,
+        "{} without a release in the files: {found} found, {} of them to check",
+        count(picks.len(), "album"),
+        doubtful.count(),
+    )
+}
+
+/// Prints the releases that an album could be, and compares its tracks with the
+/// first one.
+pub fn editions(out: &mut impl Write, matched: &Matched, everything: bool) -> io::Result<()> {
+    let files = &matched.files;
+    writeln!(
+        out,
+        "{} by {}, {}",
+        printable(files.title.as_deref().unwrap_or("Untitled")),
+        printable(files.artist.as_deref().unwrap_or("unknown")),
+        count(files.songs.len(), "track"),
+    )?;
+    let candidates = &matched.matches.candidates;
+    let shown = if everything {
+        candidates.len()
+    } else {
+        EDITIONS.min(candidates.len())
+    };
+    for (index, candidate) in candidates[..shown].iter().enumerate() {
+        let Candidate {
+            release: edition,
+            comparison,
+        } = candidate;
+        writeln!(out)?;
+        writeln!(out, "{}. {}", index + 1, printable(&release(edition)))?;
+        if index == 0 || edition.title != candidates[0].release.title {
+            let (title, artist) = (printable(&edition.title), printable(&edition.artist));
+            writeln!(out, "   {title} by {artist}")?;
+        }
+        let reasons = comparison.reasons();
+        let reasons: Vec<_> = reasons.iter().map(ToString::to_string).collect();
+        writeln!(out, "   {}", reasons.join(", "))?;
+        writeln!(out, "   {}", printable(&edition.url()))?;
+    }
+    if shown < candidates.len() {
+        let hidden = candidates.len() - shown;
+        writeln!(out, "\n{hidden} more. Add --all to show them.")?;
+    }
+    writeln!(out)?;
+    let verdict = verdict(matched.matches.verdict, matched.is_chosen);
+    if matched.matches.verdict != Verdict::NoMatch
+        && let Some(best) = candidates.first()
+    {
+        comparison(out, matched, best)?;
+        writeln!(out, "Number 1: {verdict}")
+    } else {
+        writeln!(out, "{verdict}")
+    }
+}
+
+/// Prints the tracks of a release beside the files.
+fn comparison(out: &mut impl Write, matched: &Matched, candidate: &Candidate) -> io::Result<()> {
+    let Candidate {
+        release,
+        comparison,
+    } = candidate;
+    let position = |disc: usize, track: usize| {
+        let number = release.discs[disc].tracks[track].position;
+        if release.discs.len() > 1 {
+            format!("{}-{number:02}", disc + 1)
+        } else {
+            format!("{number:02}")
+        }
+    };
+    let mut rows = Vec::new();
+    for &Pair {
+        song,
+        track: place,
+        difference,
+        ..
+    } in &comparison.pairs
+    {
+        let song = &matched.files.songs[song];
+        let track = &release.discs[place.disc].tracks[place.track];
+        let difference = difference.map_or("-".to_owned(), |difference| {
+            format!("{:.1} s", difference.as_secs_f64())
+        });
+        let title = if song.title == track.title {
+            String::new()
+        } else {
+            format!("your file says {}", song.title)
+        };
+        rows.push((
+            place,
+            [
+                position(place.disc, place.track),
+                track.title.clone(),
+                duration(song.length),
+                difference,
+                title,
+            ],
+        ));
+    }
+    for &place in &comparison.missing {
+        let track = &release.discs[place.disc].tracks[place.track];
+        let length = track.length.map_or("-".to_owned(), duration);
+        let row = [
+            position(place.disc, place.track),
+            track.title.clone(),
+            length,
+            "-".to_owned(),
+            "missing".to_owned(),
+        ];
+        rows.push((place, row));
+    }
+    rows.sort_by_key(|(place, _)| *place);
+    let extra = comparison.extra.iter().map(|&song| {
+        let song = &matched.files.songs[song];
+        [
+            "-".to_owned(),
+            song.title.clone(),
+            duration(song.length),
+            "-".to_owned(),
+            "not on this release".to_owned(),
+        ]
+    });
+    table(out, rows.into_iter().map(|(_, row)| row).chain(extra))?;
+    writeln!(out)
+}
+
+/// What distinguishes a release from others, like `1997-09-22, GB, CD, One Little
+/// Indian TPLP 71 CD`.
+fn release(release: &Release) -> String {
+    let labels = release.labels.iter().map(|label| {
+        let parts = [&label.name, &label.catalog_number];
+        let parts: Vec<_> = parts.into_iter().flatten().map(String::as_str).collect();
+        parts.join(" ")
+    });
+    let details = [
+        release.date.clone().unwrap_or_default(),
+        release.countries.join(" "),
+        release.formats(),
+    ];
+    let details = details.into_iter().chain(labels);
+    let details = details.chain([release.comment.clone()]);
+    let details: Vec<_> = details.filter(|text| !text.is_empty()).collect();
+    details.join(", ")
+}
+
+fn verdict(verdict: Verdict, is_chosen: bool) -> String {
+    match verdict {
+        Verdict::Kept(None) if is_chosen => "chosen by you".to_owned(),
+        Verdict::Kept(None) => "this ID is in your files".to_owned(),
+        _ => verdict.to_string(),
+    }
 }
 
 fn unreadable(out: &mut impl Write, library: &Library, found: &Matches) -> io::Result<()> {

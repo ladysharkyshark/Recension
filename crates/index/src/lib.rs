@@ -1,8 +1,9 @@
 //! Remembers what is in a music library, so that it doesn't have to be read
 //! again every time.
 //!
-//! The index only records what was on disk, and what we put into the lossy copy.
-//! Deleting it costs a new scan and a new copy, but nothing else.
+//! The index records what was on disk, what we put into the lossy copy, and which
+//! releases the albums are. Deleting it costs a new scan, a new copy, and the
+//! releases that someone chose by hand.
 #![forbid(unsafe_code)]
 
 use std::collections::{HashMap, HashSet};
@@ -27,7 +28,11 @@ const READER: i64 = 1;
 
 /// Each entry takes the database one version further. Once released, never change
 /// one. Add another instead.
-const MIGRATIONS: [&str; 2] = [include_str!("schema.sql"), include_str!("made.sql")];
+const MIGRATIONS: [&str; 3] = [
+    include_str!("schema.sql"),
+    include_str!("made.sql"),
+    include_str!("pick.sql"),
+];
 
 /// Why the index can't be used.
 #[derive(Debug, thiserror::Error)]
@@ -64,6 +69,29 @@ pub enum Content {
     Unreadable(String),
     /// Something else, which wasn't read.
     Other,
+}
+
+/// What identifies an album while its files can still change. Whatever it doesn't
+/// have is empty.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct AlbumKey {
+    /// Relative to the library's folder.
+    pub folder: PathBuf,
+    /// The title.
+    pub title: String,
+    /// The album artist.
+    pub artist: String,
+    /// The release ID in its files.
+    pub own_id: String,
+}
+
+/// Which release an album is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pick {
+    /// Whether someone chose it.
+    pub is_chosen: bool,
+    /// Whatever the engine wants to remember about it.
+    pub details: String,
 }
 
 /// Everything in the index, ready for
@@ -296,6 +324,71 @@ impl Index {
             save_made(&changes, output, made, false)?;
         }
         Ok(changes.commit()?)
+    }
+
+    /// Which releases the albums are, as far as we know.
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails.
+    pub fn picks(&self) -> Result<HashMap<AlbumKey, Pick>, Error> {
+        let mut query = self.db.prepare("SELECT * FROM pick")?;
+        let picks = query.query_map([], |row| {
+            let album = AlbumKey {
+                folder: path(row, "folder")?,
+                title: row.get("title")?,
+                artist: row.get("artist")?,
+                own_id: row.get("own_id")?,
+            };
+            let pick = Pick {
+                is_chosen: row.get("is_chosen")?,
+                details: row.get("details")?,
+            };
+            Ok((album, pick))
+        })?;
+        Ok(picks.collect::<Result<_, _>>()?)
+    }
+
+    /// Remembers which release an album is. A pick of ours never replaces one that
+    /// someone chose.
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails.
+    pub fn save_pick(&self, album: &AlbumKey, pick: &Pick) -> Result<(), Error> {
+        self.db.execute(
+            "INSERT INTO pick VALUES (:folder, :title, :artist, :own_id, :is_chosen, :details)
+             ON CONFLICT DO UPDATE
+             SET is_chosen = excluded.is_chosen, details = excluded.details
+             WHERE excluded.is_chosen OR NOT is_chosen",
+            named_params! {
+                ":folder": album.folder.as_os_str().as_bytes(),
+                ":title": album.title,
+                ":artist": album.artist,
+                ":own_id": album.own_id,
+                ":is_chosen": pick.is_chosen,
+                ":details": pick.details,
+            },
+        )?;
+        Ok(())
+    }
+
+    /// Forgets which release an album is, even if someone chose it.
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails.
+    pub fn forget_pick(&self, album: &AlbumKey) -> Result<(), Error> {
+        self.db.execute(
+            "DELETE FROM pick WHERE folder = ? AND title = ? AND artist = ? AND own_id = ?",
+            params![
+                album.folder.as_os_str().as_bytes(),
+                album.title,
+                album.artist,
+                album.own_id
+            ],
+        )?;
+        Ok(())
     }
 }
 

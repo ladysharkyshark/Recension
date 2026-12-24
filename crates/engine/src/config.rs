@@ -9,6 +9,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use recension_core::lossy::Settings;
+use recension_match::Preferences;
 use serde::Deserialize;
 use toml_edit::DocumentMut;
 
@@ -23,6 +24,8 @@ pub struct Config {
     pub index: PathBuf,
     /// A folder for small versions of covers. It can be deleted at any time.
     pub covers: PathBuf,
+    /// A folder for answers from MusicBrainz. It can be deleted at any time.
+    pub musicbrainz: PathBuf,
     /// A file for the page that was open last.
     pub last_page: PathBuf,
     /// Where programs keep the user's files. The trash is in there.
@@ -35,6 +38,9 @@ pub struct Config {
     pub lossy_copy: Option<PathBuf>,
     /// See [`Settings::bitrate`].
     pub lossy_bitrate: u16,
+    /// Two-letter codes of the countries whose releases to prefer if several fit
+    /// equally well. `XW` is the whole world.
+    pub countries: Vec<String>,
 }
 
 /// What [`Config::lossy_bitrate`] can be. Opus itself doesn't allow more, and less
@@ -122,6 +128,8 @@ pub enum Change {
     LossyCopy(PathBuf),
     /// See [`Config::lossy_bitrate`].
     LossyBitrate(u16),
+    /// See [`Config::countries`]. Case doesn't matter.
+    Countries(Vec<String>),
 }
 
 /// Why there are no usable settings.
@@ -166,6 +174,9 @@ pub enum Error {
     /// The bitrate is outside of [`BITRATES`].
     #[error("the bitrate has to be from {} to {}, but it's {}", BITRATES.start(), BITRATES.end(), .0)]
     Bitrate(u16),
+    /// This isn't the code of a country.
+    #[error("countries need two-letter codes like US, or XW for the whole world, but one is {0}")]
+    Country(String),
     /// The new folder isn't there.
     #[error("there's no folder at {}", .0.display())]
     NotAFolder(PathBuf),
@@ -188,6 +199,7 @@ struct Values {
     theme: Theme,
     lossy_copy: Option<PathBuf>,
     lossy_bitrate: Option<u16>,
+    countries: Option<Vec<String>>,
 }
 
 /// The user's folders, following the [XDG specification][xdg].
@@ -237,6 +249,15 @@ impl Folders {
         &self.data
     }
 
+    /// Replaces a `~` at the start with the home folder.
+    #[must_use]
+    pub fn expand(&self, path: PathBuf) -> PathBuf {
+        match path.strip_prefix("~") {
+            Ok(rest) => self.home.join(rest),
+            Err(_) => path,
+        }
+    }
+
     /// Where the settings are, unless the user says otherwise.
     #[must_use]
     pub fn config_file(&self) -> PathBuf {
@@ -276,6 +297,10 @@ impl Config {
             Change::Theme(theme) => ("theme", theme.name().into()),
             Change::LossyCopy(folder) => ("lossy-copy", text(folder)?),
             Change::LossyBitrate(bitrate) => ("lossy-bitrate", i64::from(*bitrate).into()),
+            Change::Countries(countries) => {
+                let codes = countries.iter().map(|code| code.to_ascii_uppercase());
+                ("countries", codes.collect())
+            }
         };
         if let Some(old) = settings.get(name).and_then(|item| item.as_value()) {
             // This is where a comment at the end of the line is.
@@ -290,7 +315,10 @@ impl Config {
         let new_folder = match change {
             Change::Library(_) => Some(&config.library),
             Change::LossyCopy(_) => config.lossy_copy.as_ref(),
-            Change::FirstPage(_) | Change::Theme(_) | Change::LossyBitrate(_) => None,
+            Change::FirstPage(_)
+            | Change::Theme(_)
+            | Change::LossyBitrate(_)
+            | Change::Countries(_) => None,
         };
         if let Some(folder) = new_folder.filter(|folder| !folder.is_dir()) {
             return Err(Error::NotAFolder(folder.clone()).into());
@@ -308,10 +336,7 @@ impl Config {
             .library
             .ok_or_else(|| Error::NoLibrary(file.to_owned()))?;
         let absolute = |folder: PathBuf| {
-            let folder = match folder.strip_prefix("~") {
-                Ok(rest) => folders.home.join(rest),
-                Err(_) => folder,
-            };
+            let folder = folders.expand(folder);
             if folder.is_absolute() {
                 Ok(folder)
             } else {
@@ -322,16 +347,26 @@ impl Config {
         if !BITRATES.contains(&lossy_bitrate) {
             return Err(Error::Bitrate(lossy_bitrate));
         }
+        let countries = values
+            .countries
+            .unwrap_or_else(|| Preferences::default().countries);
+        let is_code =
+            |code: &String| code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase());
+        if let Some(wrong) = countries.iter().find(|code| !is_code(code)) {
+            return Err(Error::Country(wrong.clone()));
+        }
         Ok(Self {
             library: absolute(library)?,
             index: folders.data.join("recension/index.db"),
             covers: folders.cache.join("recension/covers"),
+            musicbrainz: folders.cache.join("recension/musicbrainz"),
             last_page: folders.state.join("recension/last-page"),
             data: folders.data().to_owned(),
             first_page: values.first_page,
             theme: values.theme,
             lossy_copy: values.lossy_copy.map(absolute).transpose()?,
             lossy_bitrate,
+            countries,
         })
     }
 }
@@ -421,6 +456,23 @@ mod tests {
             library("library = '/m'\nlibary = 1"),
             Err(Error::Invalid { .. })
         ));
+    }
+
+    #[test]
+    fn countries_are_codes() {
+        let folders = folders(&[("HOME", "/home/a")]).unwrap();
+        let countries = |setting: &str| {
+            let text = format!("library = '/m'\n{setting}");
+            let config = Config::parse(&text, Path::new("config.toml"), &folders);
+            config.map(|config| config.countries)
+        };
+        assert_eq!(countries("").unwrap(), ["US", "XW"]);
+        assert_eq!(countries("countries = ['JP']").unwrap(), ["JP"]);
+        assert!(countries("countries = []").unwrap().is_empty());
+        for wrong in ["Japan", "jp", ""] {
+            let result = countries(&format!("countries = ['{wrong}']"));
+            assert!(matches!(result, Err(Error::Country(_))), "{wrong}");
+        }
     }
 
     #[test]

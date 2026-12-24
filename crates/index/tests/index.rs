@@ -9,7 +9,7 @@ use recension_core::library::Unreadable;
 use recension_core::lossy::{Fingerprint, Made, Method, Origin};
 use recension_core::tags::{Entry, Tags};
 use recension_core::track::{Audio, Codec, Track};
-use recension_index::{Content, Index, Record, Stamp};
+use recension_index::{AlbumKey, Content, Index, Pick, Record, Stamp};
 
 fn record(path: &str, content: Content) -> Record {
     Record {
@@ -157,4 +157,35 @@ fn remembers_the_lossy_copy() {
     index.settle(&[song(2)], &[cover.0]).unwrap();
     assert_eq!(index.made().unwrap(), [song(2), copy].into());
     assert!(index.pending().unwrap().is_empty());
+}
+
+#[test]
+fn never_replaces_a_choice_with_a_guess() {
+    let index = Index::in_memory().unwrap();
+    let album = AlbumKey {
+        folder: OsStr::from_bytes(b"not \xff text").into(),
+        title: "homogenic".into(),
+        ..AlbumKey::default()
+    };
+    let other = AlbumKey {
+        own_id: "x".into(),
+        ..album.clone()
+    };
+    let pick = |is_chosen, details: &str| Pick {
+        is_chosen,
+        details: details.into(),
+    };
+    index.save_pick(&album, &pick(false, "1")).unwrap();
+    index.save_pick(&other, &pick(false, "other")).unwrap();
+    index.save_pick(&album, &pick(false, "2")).unwrap();
+    assert_eq!(index.picks().unwrap()[&album], pick(false, "2"));
+    index.save_pick(&album, &pick(true, "3")).unwrap();
+    index.save_pick(&album, &pick(false, "4")).unwrap();
+    assert_eq!(index.picks().unwrap()[&album], pick(true, "3"));
+    index.save_pick(&album, &pick(true, "5")).unwrap();
+    assert_eq!(index.picks().unwrap()[&album], pick(true, "5"));
+
+    index.forget_pick(&album).unwrap();
+    let left: Vec<_> = index.picks().unwrap().into_iter().collect();
+    assert_eq!(left, [(other, pick(false, "other"))]);
 }

@@ -6,6 +6,7 @@ use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, Subcommand};
 use recension_engine::config::{Change, FirstPage, Theme};
 use recension_engine::core::problem::ProblemKind;
+use recension_engine::matching::Link;
 
 /// The commands that work both in the shell and at the prompt.
 #[derive(Debug, Subcommand)]
@@ -48,6 +49,40 @@ pub enum Command {
         #[arg(long, short, conflicts_with = "dry_run")]
         yes: bool,
     },
+    /// Find out which MusicBrainz releases albums are
+    ///
+    /// Without an album, this looks for all that have no release yet. It remembers
+    /// what it finds, but doesn't write it into the files.
+    #[command(visible_alias = "m")]
+    Match {
+        /// An ID like a12, or any folder with music. Shows the editions, and compares
+        /// the tracks with the best one
+        // The prompt splits it at spaces.
+        #[arg(value_name = "ALBUM OR FOLDER")]
+        target: Vec<String>,
+        /// Search again instead of using what was found earlier
+        #[arg(long)]
+        again: bool,
+        /// Show all editions, not only the best ones
+        #[arg(long, requires = "target")]
+        all: bool,
+        /// Print JSON for scripts
+        #[arg(long)]
+        json: bool,
+    },
+    /// Choose the release of an album yourself
+    #[command(visible_alias = "r")]
+    Release {
+        /// The album's ID from a list, like a12
+        album: Id,
+        /// A link from MusicBrainz to a release, or to a release group to leave the
+        /// edition open
+        #[arg(value_parser = link, required_unless_present = "undo")]
+        link: Option<Link>,
+        /// Go back to the automatic choice
+        #[arg(long, conflicts_with = "link")]
+        undo: bool,
+    },
     /// Show or change the settings
     #[command(visible_alias = "c")]
     Config {
@@ -89,6 +124,17 @@ pub enum ConfigChange {
         #[arg(value_name = "KBIT/S")]
         bitrate: u16,
     },
+    /// Set the countries whose releases to prefer if several fit equally well
+    Countries {
+        /// Two-letter codes like US or JP. XW is the whole world. Without any, the
+        /// earliest release wins
+        #[arg(value_name = "CODE")]
+        countries: Vec<String>,
+    },
+}
+
+fn link(text: &str) -> Result<Link, &'static str> {
+    Link::parse(text).ok_or("a link looks like https://musicbrainz.org/release/…")
 }
 
 impl From<ConfigChange> for Change {
@@ -99,6 +145,7 @@ impl From<ConfigChange> for Change {
             ConfigChange::Theme { theme } => Self::Theme(theme),
             ConfigChange::LossyCopy { folder } => Self::LossyCopy(folder.join(" ").into()),
             ConfigChange::LossyBitrate { bitrate } => Self::LossyBitrate(bitrate),
+            ConfigChange::Countries { countries } => Self::Countries(countries),
         }
     }
 }

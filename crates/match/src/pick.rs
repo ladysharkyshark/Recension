@@ -1,6 +1,9 @@
 //! Picks the release that fits best.
 
 use std::cmp::Reverse;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
 
 use crate::compare::{Agreement, Comparison};
 use crate::files::Files;
@@ -54,7 +57,7 @@ pub struct Candidate {
 }
 
 /// How sure we are about a pick.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Verdict {
     /// One release clearly fits best.
     Picked,
@@ -69,7 +72,7 @@ pub enum Verdict {
 }
 
 /// Why someone should have a look at a pick.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Doubt {
     /// This many editions fit equally well, including the pick.
     Close(usize),
@@ -78,12 +81,54 @@ pub enum Doubt {
 }
 
 /// Why the ID in the files may be wrong.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum IdDoubt {
     /// The release has other tracks than the files.
     Tracks,
     /// The candidate at this position fits clearly better.
     Better(usize),
+}
+
+impl Verdict {
+    /// One word for it, for scripts.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Picked => "picked",
+            Self::Check(_) => "check",
+            Self::Confirm => "confirm",
+            Self::NoMatch => "none",
+            Self::Kept(_) => "kept",
+        }
+    }
+
+    /// Whether someone should have a look.
+    #[must_use]
+    pub const fn needs_attention(self) -> bool {
+        !matches!(self, Self::Picked | Self::Kept(None))
+    }
+}
+
+/// Like `check this: 3 editions fit equally well`.
+impl fmt::Display for Verdict {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Picked => f.write_str("clearly the best"),
+            Self::Check(Doubt::Close(editions)) => {
+                write!(f, "check this: {editions} editions fit equally well")
+            }
+            Self::Check(Doubt::PoorFit) => f.write_str("check this: it doesn't fit well"),
+            Self::Confirm => f.write_str("please confirm: tracks are missing or extra"),
+            Self::NoMatch => f.write_str("nothing found"),
+            Self::Kept(None) => f.write_str("kept"),
+            Self::Kept(Some(IdDoubt::Tracks)) => {
+                f.write_str("kept, but its tracks don't fit the files")
+            }
+            Self::Kept(Some(IdDoubt::Better(_))) => {
+                f.write_str("kept, but another edition fits better")
+            }
+        }
+    }
 }
 
 /// Compares `files` with all `releases`, and picks one.

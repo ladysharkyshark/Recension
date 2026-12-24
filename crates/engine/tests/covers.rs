@@ -29,12 +29,14 @@ impl Setup {
             library: folder.path().join("music"),
             index: folder.path().join("index.db"),
             covers: folder.path().join("covers"),
+            musicbrainz: folder.path().join("musicbrainz"),
             last_page: folder.path().join("last-page"),
             data: folder.path().join("data"),
             first_page: FirstPage::default(),
             theme: Theme::default(),
             lossy_copy: None,
             lossy_bitrate: 96,
+            countries: Vec::new(),
         };
         let setup = Self {
             folder,
