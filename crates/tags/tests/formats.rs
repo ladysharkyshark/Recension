@@ -3,9 +3,12 @@
 use std::io::Cursor;
 use std::time::Duration;
 
+use lofty::config::WriteOptions;
+use lofty::picture::{Picture, PictureType};
+use lofty::tag::{Tag, TagExt, TagType};
 use recension_core::tags::{Entry, Key};
 use recension_core::track::Codec;
-use recension_tags::{Contents, Error, read};
+use recension_tags::{Contents, Error, read, read_cover};
 
 fn read_bytes(file: &[u8]) -> Contents {
     read(Cursor::new(file)).unwrap()
@@ -97,4 +100,26 @@ fn refuses_other_files() {
         let error = read(Cursor::new(file)).unwrap_err();
         assert!(matches!(error, Error::Unsupported(_)), "{error}");
     }
+}
+
+#[test]
+fn finds_covers() {
+    let mut file = Cursor::new(include_bytes!("silence/id3.mp3").to_vec());
+    assert_eq!(read_cover(&mut file).unwrap(), None);
+
+    let mut tag = Tag::new(TagType::Id3v2);
+    for (kind, image) in [
+        (PictureType::CoverBack, "back"),
+        (PictureType::CoverFront, "front"),
+    ] {
+        let picture = Picture::unchecked(image.into()).pic_type(kind).build();
+        tag.push_picture(picture);
+    }
+    file.set_position(0);
+    tag.save_to(&mut file, WriteOptions::default()).unwrap();
+    file.set_position(0);
+    assert_eq!(read_cover(&mut file).unwrap().unwrap(), b"front");
+
+    let error = read_cover(Cursor::new(b"nonsense")).unwrap_err();
+    assert!(matches!(error, Error::Unsupported(_)), "{error}");
 }

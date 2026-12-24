@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use proptest::prelude::*;
-use recension_core::library::{Album, Artist, Filter, Library, Unreadable};
+use recension_core::library::{Album, Artist, CoverSource, Filter, Library, Unreadable};
 use recension_core::problem::{Problem, ProblemKind};
 use recension_core::tags::{Entry, Key, Tags};
 use recension_core::track::{Audio, Codec, Track};
@@ -383,6 +383,20 @@ mod problems {
             [Problem::NoCover]
         );
         assert_eq!(album(true, &[]), [Problem::EmbeddedCoverOnly]);
+    }
+
+    #[test]
+    fn looks_for_covers_in_the_folder_first() {
+        let mut second = complete("A/2.flac");
+        second.audio.has_picture = true;
+        let library = library(vec![complete("A/1.flac"), second], &["A/cover.jpg"]);
+        assert_eq!(
+            library.cover_sources(&library.albums()[0]),
+            [
+                CoverSource::File("A/cover.jpg".into()),
+                CoverSource::Embedded("A/2.flac".into()),
+            ]
+        );
     }
 
     #[test]

@@ -7,6 +7,7 @@ use lofty::file::{AudioFile, FileType, TaggedFile, TaggedFileExt};
 use lofty::mp4::{Mp4Codec, Mp4File};
 use lofty::ogg::tag::VorbisComments;
 use lofty::ogg::{OggPictureStorage, OpusFile, SpeexFile, VorbisFile};
+use lofty::picture::PictureType;
 use lofty::probe::Probe;
 use lofty::properties::FileProperties;
 use lofty::tag::{ItemValue, Tag, TagType};
@@ -56,6 +57,19 @@ pub(crate) fn read<R: Read + Seek>(file: BufReader<R>) -> Result<Contents, Error
         _ => return Err(Error::Unsupported("not a supported audio file")),
     };
     Ok(contents(codec, &probe.read()?))
+}
+
+pub(crate) fn read_cover<R: Read + Seek>(file: BufReader<R>) -> Result<Option<Vec<u8>>, Error> {
+    let probe = Probe::new(file).guess_file_type()?;
+    if probe.file_type().is_none() {
+        return Err(Error::Unsupported("not a supported audio file"));
+    }
+    let file = probe.read()?;
+    let pictures = || file.tags().iter().flat_map(Tag::pictures);
+    let front = pictures().find(|picture| picture.pic_type() == PictureType::CoverFront);
+    Ok(front
+        .or_else(|| pictures().next())
+        .map(|picture| picture.data().to_owned()))
 }
 
 fn audio(codec: Codec, properties: &FileProperties) -> Audio {

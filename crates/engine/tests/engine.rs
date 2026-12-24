@@ -36,6 +36,7 @@ fn setup() -> Setup {
     let config = Config {
         library,
         index: folder.path().join("data/recension/index.db"),
+        covers: folder.path().join("covers"),
         first_page: FirstPage::default(),
         theme: Theme::default(),
     };
@@ -151,7 +152,7 @@ fn shows_the_library_while_its_disk_is_gone() {
 }
 
 #[test]
-fn refuses_to_put_the_index_into_the_library() {
+fn refuses_to_put_its_files_into_the_library() {
     let folder = TempDir::new().unwrap();
     let real = folder.path().join("real");
     fs::create_dir(&real).unwrap();
@@ -160,18 +161,28 @@ fn refuses_to_put_the_index_into_the_library() {
         Engine::new(Config {
             library: folder.path().join(library),
             index: folder.path().join(index),
+            covers: folder.path().join("covers"),
             first_page: FirstPage::default(),
             theme: Theme::default(),
         })
     };
     assert!(matches!(
         engine("real", "real/new/index.db"),
-        Err(Error::IndexInLibrary(_))
+        Err(Error::InsideLibrary(_))
     ));
     assert!(engine("real", "link/index.db").is_err());
     assert!(engine("link", "real/index.db").is_err());
     assert!(engine("real", "really/index.db").is_ok());
     assert!(!real.join("new").exists());
+
+    let covers = Engine::new(Config {
+        library: real.clone(),
+        index: folder.path().join("index.db"),
+        covers: real.join("covers"),
+        first_page: FirstPage::default(),
+        theme: Theme::default(),
+    });
+    assert!(matches!(covers, Err(Error::InsideLibrary(_))));
 }
 
 #[test]

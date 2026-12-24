@@ -10,7 +10,7 @@ use proptest::prelude::*;
 use recension_core::tags::Entry;
 use recension_core::track::Codec;
 use recension_tags::flac::Damage;
-use recension_tags::{Contents, Error, read};
+use recension_tags::{Contents, Error, read, read_cover};
 use recension_testkit::flac::{Flac, comment_block};
 
 fn read_file(file: &Flac) -> Contents {
@@ -258,5 +258,42 @@ proptest! {
         }
         file.truncate(length.index(file.len()) + 1);
         let _ = read(Cursor::new(file));
+    }
+}
+
+mod covers {
+    use super::*;
+
+    fn cover(file: &[u8]) -> Result<Option<Vec<u8>>, Error> {
+        read_cover(Cursor::new(file))
+    }
+
+    #[test]
+    fn prefers_the_front() {
+        let back_only = Flac::default().image(4, b"back");
+        assert_eq!(cover(&back_only.build()).unwrap().unwrap(), b"back");
+        let both = back_only.image(3, b"front").image(3, b"other");
+        assert_eq!(cover(&both.build()).unwrap().unwrap(), b"front");
+        assert_eq!(cover(&Flac::default().build()).unwrap(), None);
+    }
+
+    #[test]
+    fn skips_damaged_pictures() {
+        let file = Flac::default()
+            .block(6, vec![0, 0, 0, 3, 0xff, 0xff, 0xff, 0xff])
+            .image(3, b"front");
+        assert_eq!(cover(&file.build()).unwrap().unwrap(), b"front");
+    }
+
+    proptest! {
+        #[test]
+        fn never_panics(cut in 0..200_usize, at in 0..200_usize, byte: u8) {
+            let mut file = Flac::default().image(3, &[7; 100]).build();
+            file.truncate(200 - cut);
+            if let Some(changed) = file.get_mut(at) {
+                *changed = byte;
+            }
+            let _ = cover(&file);
+        }
     }
 }

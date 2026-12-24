@@ -53,6 +53,7 @@ fn setup() -> Setup {
     let config = Config {
         library: music,
         index: folder.path().join("index.db"),
+        covers: folder.path().join("covers"),
         first_page: FirstPage::default(),
         theme: Theme::default(),
     };
