@@ -227,7 +227,12 @@ pub(crate) fn prepare(
 /// Makes sure that the copy can't get mixed up with anything else.
 pub(crate) fn check_folder(config: &Config, folder: &Path) -> Result<(), Error> {
     let folder = real_path(folder);
-    for path in [&config.library, &config.index, &config.covers] {
+    for path in [
+        &config.library,
+        &config.index,
+        &config.covers,
+        &config.musicbrainz,
+    ] {
         let path = real_path(path);
         if path.starts_with(&folder) || folder.starts_with(&path) {
             return Err(Error::Overlap(path));

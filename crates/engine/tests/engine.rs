@@ -47,12 +47,14 @@ fn config(folder: &Path, lossy_copy: Option<PathBuf>) -> Config {
         library: folder.join("music"),
         index: folder.join("data/recension/index.db"),
         covers: folder.join("covers"),
+        musicbrainz: folder.join("musicbrainz"),
         last_page: folder.join("last-page"),
         data: folder.join("data"),
         first_page: FirstPage::default(),
         theme: Theme::default(),
         lossy_copy,
         lossy_bitrate: 96,
+        countries: Vec::new(),
     }
 }
 
@@ -181,12 +183,14 @@ fn refuses_to_put_its_files_into_the_library() {
             library: folder.path().join(library),
             index: folder.path().join(index),
             covers: folder.path().join("covers"),
+            musicbrainz: folder.path().join("musicbrainz"),
             last_page: folder.path().join("last-page"),
             data: folder.path().join("data"),
             first_page: FirstPage::default(),
             theme: Theme::default(),
             lossy_copy: None,
             lossy_bitrate: 96,
+            countries: Vec::new(),
         })
     };
     assert!(matches!(
@@ -202,12 +206,14 @@ fn refuses_to_put_its_files_into_the_library() {
         library: real.clone(),
         index: folder.path().join("index.db"),
         covers: real.join("covers"),
+        musicbrainz: real.join("musicbrainz"),
         last_page: real.join("last-page"),
         data: real.join("data"),
         first_page: FirstPage::default(),
         theme: Theme::default(),
         lossy_copy: None,
         lossy_bitrate: 96,
+        countries: Vec::new(),
     });
     assert!(matches!(covers, Err(Error::InsideLibrary(_))));
 }

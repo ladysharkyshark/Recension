@@ -1,8 +1,7 @@
 //! Everything Recension does. The CLI and the GUI only call this.
 //!
 //! [`Engine`] is the way in. It never writes to the music library: the only
-//! files it changes are its own index, settings and small covers, and the lossy
-//! copy.
+//! files it changes are its own index, settings and caches, and the lossy copy.
 #![forbid(unsafe_code)]
 
 use std::fs;
@@ -21,6 +20,7 @@ pub mod config;
 pub mod covers;
 pub mod files;
 pub mod lossy;
+pub mod matching;
 pub mod scan;
 mod trash;
 
@@ -49,6 +49,9 @@ pub enum Error {
     /// The lossy copy couldn't be finished.
     #[error(transparent)]
     Run(#[from] lossy::run::Error),
+    /// The releases couldn't be found.
+    #[error(transparent)]
+    Matching(#[from] matching::Error),
     /// The folder for the index couldn't be created.
     #[error("couldn't create {}: {error}", path.display())]
     IndexFolder {
@@ -57,7 +60,7 @@ pub enum Error {
         /// What the system said.
         error: io::Error,
     },
-    /// The index or the small covers would end up between the music.
+    /// The index or the caches would end up between the music.
     #[error("Recension's own files can't be inside the music library: {}", .0.display())]
     InsideLibrary(PathBuf),
 }
@@ -77,7 +80,12 @@ impl Engine {
     /// overlaps with either.
     pub fn new(config: Config) -> Result<Self, Error> {
         let library = real_path(&config.library);
-        for own in [&config.index, &config.covers, &config.last_page] {
+        for own in [
+            &config.index,
+            &config.covers,
+            &config.musicbrainz,
+            &config.last_page,
+        ] {
             if real_path(own).starts_with(&library) {
                 return Err(Error::InsideLibrary(own.clone()));
             }

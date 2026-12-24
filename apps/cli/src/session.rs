@@ -8,7 +8,9 @@ use anyhow::{Context, bail};
 use recension_engine::config::{Config, Folders};
 use recension_engine::core::library::{Filter, Library};
 use recension_engine::core::problem::ProblemKind;
+use recension_engine::core::text::printable;
 use recension_engine::lossy::run;
+use recension_engine::matching;
 use recension_engine::scan::{Event, Options, Summary};
 use recension_engine::{Engine, Running};
 
@@ -92,6 +94,24 @@ impl Session {
                     }
                 }
             }
+            Command::Match {
+                target,
+                again,
+                all,
+                json,
+            } => self.find_releases(&target.join(" "), again, all, json, out)?,
+            Command::Release { album, link, undo } => {
+                let position = self.album(album)?;
+                let library = self.library.as_ref().expect("it has the album");
+                let running = if let Some(link) = link.filter(|_| !undo) {
+                    self.engine.choose_release(library, position, link)
+                } else {
+                    self.engine.forget_release(library, position)?;
+                    self.engine.match_album(library, position, false)
+                };
+                let matched = self.wait(running, matching_progress)?;
+                human::editions(out, &matched, false)?;
+            }
             Command::Sync { dry_run, yes } => self.sync(dry_run, yes, out)?,
             Command::Config { change } => {
                 if let Some(change) = change {
@@ -113,6 +133,63 @@ impl Session {
             }
         }
         Ok(())
+    }
+
+    /// Finds the releases of all albums, or of those in `target`.
+    fn find_releases(
+        &mut self,
+        target: &str,
+        again: bool,
+        all: bool,
+        json: bool,
+        out: &mut impl Write,
+    ) -> anyhow::Result<()> {
+        if target.is_empty() {
+            self.library()?;
+            let running = self.engine.match_missing(again);
+            let summary = self.wait(running, matching_progress)?;
+            let library = self.library.as_ref().expect("it was just loaded");
+            let picks = self.engine.picks(library)?;
+            if json {
+                json::picks(out, library, &picks, &summary)?;
+            } else {
+                human::picks(out, library, &picks, &summary)?;
+            }
+            if summary.cancelled {
+                bail!("stopped early, but kept what it had found so far");
+            }
+            return Ok(());
+        }
+        let results = if let Ok(id) = target.parse() {
+            let position = self.album(id)?;
+            let library = self.library.as_ref().expect("it has the album");
+            let running = self.engine.match_album(library, position, again);
+            vec![self.wait(running, matching_progress)?]
+        } else {
+            let folder = self.folders.expand(target.into());
+            self.wait(self.engine.match_folder(folder, again), matching_progress)?
+        };
+        if json {
+            json::editions(out, &results)?;
+        } else {
+            for (index, matched) in results.iter().enumerate() {
+                if index > 0 {
+                    writeln!(out)?;
+                }
+                human::editions(out, matched, all)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The position of this album, if it's one and exists.
+    fn album(&mut self, id: Id) -> anyhow::Result<usize> {
+        let library = self.library()?;
+        match id {
+            Id::Album(position) if position < library.albums().len() => Ok(position),
+            Id::Album(_) => bail!("there is no {id}"),
+            Id::Track(_) => bail!("{id} is a track, but this needs an album"),
+        }
     }
 
     fn library(&mut self) -> anyhow::Result<&Library> {
@@ -199,6 +276,16 @@ fn scan_progress(event: &Event) -> String {
     match event {
         Event::Listing { files } => format!("Found {files} files"),
         Event::Reading { done, total, .. } => format!("Read {done} of {total} files"),
+    }
+}
+
+fn matching_progress(event: &matching::Event) -> String {
+    match event {
+        matching::Event::Reading(event) => scan_progress(event),
+        matching::Event::Searching { done, total, title } => {
+            let title = printable(title.as_deref().unwrap_or("an album without a title"));
+            format!("{} of {total}: {title}", done + 1)
+        }
     }
 }
 

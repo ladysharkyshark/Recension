@@ -72,8 +72,8 @@ matched too.
 SQLite, stored on the SSD, outside the library. For each file it holds path, size,
 modified time, change time, audio hash and tags.
 
-It starts as a record of what is on disk, so deleting it only costs a rescan. When
-the app first writes tags, it also stores the values each file is *supposed* to
+It starts as a record of what is on disk, so deleting it only costs a rescan, a new lossy
+copy and the MusicBrainz releases that someone chose by hand. When the app first writes tags, it also stores the values each file is *supposed* to
 have. From then on it is not a disposable cache: back it up before each schema
 migration, and allow rebuilding it by accepting the tags on disk as the new baseline.
 
@@ -110,6 +110,10 @@ wrong songs:
 Preferred countries settle ties (US and worldwide, unless changed), then the earliest
 date. Videos in a set don't count as missing. A release without lengths or a barcode is
 unknown, not wrong.
+
+Until something writes tags, the index remembers which release each album is. A release
+that someone chose always stays. Ours goes away when the album gets another track or an
+ID of its own. An ID in the files stays too, and is only checked when someone asks.
 
 The `musicbrainz-api` crate talks to MusicBrainz. It waits two seconds between requests,
 shares that pace between all our programs, and tries for up to ten minutes when

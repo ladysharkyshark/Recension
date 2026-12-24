@@ -4,9 +4,17 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
+use recension_musicbrainz::api::ClientBuilder;
+use recension_musicbrainz::api::config::{Contact, Throttle, Timeouts, UserAgent};
+use recension_musicbrainz::api::transport::{
+    BlockingTransport, Headers, HttpRequest, RawResponse, TransportError,
+};
+use recension_musicbrainz::{Cache, Client};
 use recension_testkit::flac::Flac;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tempfile::TempDir;
 
 struct Home(TempDir);
@@ -59,6 +67,8 @@ impl Home {
     fn command(&self, args: &[&str]) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_recension"));
         command.args(args).env_clear().env("HOME", self.path());
+        // Tests must not ask the real MusicBrainz.
+        command.env("HTTPS_PROXY", "http://127.0.0.1:1");
         command
     }
 
@@ -240,7 +250,8 @@ fn changes_settings() {
         let library = library.display();
         format!(
             "library        {library}\nfirst-page     {page}\ntheme          {theme}\n\
-             lossy-copy     -\nlossy-bitrate  96\n"
+             lossy-copy     -\nlossy-bitrate  96\n\
+             countries      US XW\n"
         )
     };
     assert_eq!(shown, expected("albums", "system"));
@@ -365,4 +376,169 @@ fn a_sync_needs_a_folder() {
     let home = Home::with_music();
     let error = home.fail(&["sync"]);
     assert!(error.contains("recension config lossy-copy"), "{error}");
+}
+
+const GROUP: &str = "aaaaaaaa-0000-4000-8000-000000000000";
+const FIRST: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+const SECOND: &str = "aaaaaaaa-0000-4000-8000-000000000002";
+
+/// Answers every request with this.
+struct Always(Value);
+
+impl BlockingTransport for Always {
+    fn send(&self, _: HttpRequest, _: &Timeouts, _: usize) -> Result<RawResponse, TransportError> {
+        let body = self.0.to_string().into_bytes();
+        Ok(RawResponse::new(200, Headers::new(), body))
+    }
+}
+
+/// Saves what MusicBrainz would answer, so that the program doesn't have to ask.
+/// There's an album with two editions, which only differ by country.
+fn save_answers(home: &Home) {
+    let release = |id: &str, country: &str| {
+        json!({
+            "id": id,
+            "title": "Homogenic",
+            "status": "Official",
+            "date": "1997-09-22",
+            "country": country,
+            "release-group": {"id": GROUP, "title": "Homogenic"},
+            "artist-credit": [{"name": "Björk", "artist": {
+                "id": GROUP, "name": "Björk", "sort-name": "Björk",
+            }}],
+            "label-info": [{"catalog-number": "TPLP 71", "label": {
+                "id": GROUP, "name": "One Little \x1b[31mIndian",
+            }}],
+            "media": [{"format": "CD", "track-count": 2, "tracks": [
+                {"id": FIRST, "number": "1", "position": 1, "title": "Hunter", "length": 1000},
+                {"id": SECOND, "number": "2", "position": 2, "title": "Jóga", "length": 1000},
+            ]}],
+        })
+    };
+    let folder = home.path().join(".cache/recension/musicbrainz");
+    fs::create_dir_all(&folder).unwrap();
+    let cancel = AtomicBool::new(false);
+    let client = |answer: Value| {
+        let user_agent = UserAgent::new("test", "0", Contact::url("https://example.com"));
+        let api = ClientBuilder::blocking()
+            .user_agent(user_agent.unwrap())
+            .transport(Arc::new(Always(answer)))
+            // This never gets to the real one.
+            .throttle(Throttle::disabled())
+            .i_have_permission_to_exceed_rate_limit()
+            .build();
+        Client {
+            api: api.unwrap(),
+            cache: Cache::open(&folder.join("answers.db")).unwrap(),
+            refresh: false,
+            cancel: &cancel,
+        }
+    };
+    let (first, second) = (release(FIRST, "US"), release(SECOND, "JP"));
+    let id = |id: &str| id.parse().unwrap();
+    client(first.clone()).release(id(FIRST)).unwrap();
+    client(second.clone()).release(id(SECOND)).unwrap();
+    client(json!({"release-count": 2, "release-offset": 0, "releases": [first, second]}))
+        .editions(GROUP.parse().unwrap())
+        .unwrap();
+}
+
+/// Writes Homogenic without a release ID.
+fn write_homogenic(home: &Home, folder: &str, titles: &[&str]) {
+    for (index, title) in titles.iter().enumerate() {
+        let number = index + 1;
+        let tags = [
+            format!("TITLE={title}"),
+            format!("TRACKNUMBER={number}"),
+            "ARTIST=Björk".to_owned(),
+            "ALBUM=Homogenic".to_owned(),
+            format!("MUSICBRAINZ_RELEASEGROUPID={GROUP}"),
+        ];
+        let song = Flac::default().comments(tags).build();
+        home.write(&format!("{folder}/{number}.flac"), &song);
+    }
+}
+
+fn homogenic() -> Home {
+    let home = Home::empty();
+    home.write(".config/recension/config.toml", b"library = '~/music'");
+    write_homogenic(&home, "music/H", &["Hunter", "Jóga"]);
+    home.ask(&["scan"]);
+    save_answers(&home);
+    home
+}
+
+#[test]
+fn finds_releases_and_lets_you_choose() {
+    let home = homogenic();
+    let found = home.ask(&["match"]);
+    let expected = "a1  Björk  Homogenic  1997-09-22, US, CD, One Little \u{fffd}[31mIndian TPLP 71  \
+        check this: 2 editions fit equally well\n\
+        1 album without a release in the files: 1 found, 1 of them to check\n";
+    assert_eq!(found, expected);
+
+    let link = format!("https://musicbrainz.org/release/{SECOND}");
+    let chosen = home.ask(&["release", "a1", &link]);
+    assert!(chosen.contains("1. 1997-09-22, JP, CD"), "{chosen}");
+    assert!(chosen.ends_with("\nNumber 1: chosen by you\n"), "{chosen}");
+    // A new search doesn't change that.
+    assert!(home.ask(&["match"]).contains(", JP, CD"));
+    assert!(home.ask(&["match", "a1"]).contains("1. 1997-09-22, JP, CD"));
+
+    let undone = home.ask(&["release", "a1", "--undo"]);
+    assert!(undone.contains("1. 1997-09-22, US, CD"), "{undone}");
+    assert!(home.ask(&["match"]).contains(", US, CD"));
+}
+
+#[test]
+fn prefers_the_countries_in_the_settings() {
+    let home = homogenic();
+    let settings = home.ask(&["config", "countries", "jp", "DE"]);
+    assert!(settings.contains("countries      JP DE\n"), "{settings}");
+    assert!(home.ask(&["match"]).contains(", JP, CD"));
+    let error = home.fail(&["config", "countries", "Japan"]);
+    assert!(error.contains("two-letter codes"), "{error}");
+}
+
+#[test]
+fn compares_a_folder_outside_the_library() {
+    let home = homogenic();
+    write_homogenic(&home, "new music", &["Hunter", "Joga"]);
+    let result = home.ask(&["match", "~/new", "music"]);
+    assert!(
+        result.starts_with("Homogenic by Björk, 2 tracks\n"),
+        "{result}"
+    );
+    assert!(result.contains("your file says Joga\n"), "{result}");
+    // Nothing is remembered about it.
+    let picks = home.json(&["match", "--json"]);
+    assert_eq!(picks["albums"].as_array().unwrap().len(), 1);
+    assert!(home.fail(&["match", "~/.config"]).contains("no music"));
+}
+
+#[test]
+fn prints_releases_as_json() {
+    let home = homogenic();
+    let picks = home.json(&["match", "--json"]);
+    assert_eq!(picks["albums"][0]["id"], "a1");
+    assert_eq!(picks["albums"][0]["verdict"], "check");
+    assert_eq!(picks["albums"][0]["release"]["id"], FIRST);
+    let editions = home.json(&["match", "a1", "--json"]);
+    let releases = &editions["albums"][0]["releases"];
+    assert_eq!(releases.as_array().unwrap().len(), 2);
+    assert_eq!(releases[1]["countries"], json!(["JP"]));
+    assert_eq!(releases[1]["reasons"][0], "same 2 tracks");
+}
+
+#[test]
+fn explains_what_it_needs_to_match() {
+    let home = homogenic();
+    assert!(home.fail(&["match", "t1"]).contains("t1 is a track"));
+    assert!(home.fail(&["match", "a9"]).contains("there is no a9"));
+    let error = home.fail(&["release", "a1", "https://example.com"]);
+    assert!(
+        error.contains("https://musicbrainz.org/release/"),
+        "{error}"
+    );
+    assert!(!home.run(&["release", "a1"]).status.success());
 }

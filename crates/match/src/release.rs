@@ -70,6 +70,35 @@ pub struct Track {
     pub isrcs: Vec<String>,
 }
 
+impl Release {
+    /// What it came on, like `CD` or `2×CD + DVD`.
+    #[must_use]
+    pub fn formats(&self) -> String {
+        let formats = self
+            .discs
+            .iter()
+            .map(|disc| disc.format.as_deref().unwrap_or("unknown medium"));
+        let mut counted: Vec<(&str, usize)> = Vec::new();
+        for format in formats {
+            match counted.iter_mut().find(|(known, _)| *known == format) {
+                Some((_, count)) => *count += 1,
+                None => counted.push((format, 1)),
+            }
+        }
+        let texts = counted.into_iter().map(|(format, count)| match count {
+            1 => format.to_owned(),
+            _ => format!("{count}×{format}"),
+        });
+        texts.collect::<Vec<_>>().join(" + ")
+    }
+
+    /// Its page on MusicBrainz.
+    #[must_use]
+    pub fn url(&self) -> String {
+        format!("https://musicbrainz.org/release/{}", self.id)
+    }
+}
+
 impl Disc {
     /// Whether it's something to watch. Music libraries leave those out.
     #[must_use]
@@ -78,5 +107,28 @@ impl Disc {
         ["DVD", "DVD-Video", "VHS", "LaserDisc", "VCD", "SVCD"].contains(&format)
             || format.starts_with("Blu-ray")
             || format.starts_with("HD-DVD")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counts_formats() {
+        let release = |formats: &[Option<&str>]| {
+            let discs = formats.iter().map(|format| Disc {
+                format: format.map(str::to_owned),
+                ..Disc::default()
+            });
+            Release {
+                discs: discs.collect(),
+                ..Release::default()
+            }
+        };
+        assert_eq!(release(&[Some("CD")]).formats(), "CD");
+        let set = release(&[Some("CD"), Some("DVD"), Some("CD"), None]);
+        assert_eq!(set.formats(), "2×CD + DVD + unknown medium");
+        assert_eq!(release(&[]).formats(), "");
     }
 }
