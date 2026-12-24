@@ -4643,8 +4643,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "musicbrainz-api"
 version = "0.5.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b0997f91e0677bd638616c0d32d0b4b88b22bfc560175fc0d1fd61084f77fda"
+source = "git+https://github.com/ladysharkyshark/musicbrainz-api?rev=2b0ec53b67579ec364611a8aa967d3db211cad82#2b0ec53b67579ec364611a8aa967d3db211cad82"
 dependencies = [
  "fs4",
  "libc",
