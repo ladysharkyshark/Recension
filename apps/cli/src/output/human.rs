@@ -12,8 +12,8 @@ use recension_engine::core::problem::ProblemKind;
 use recension_engine::core::tags::{Entry, Key};
 use recension_engine::core::text::{count, duration, printable};
 use recension_engine::lossy::run;
-use recension_engine::matching::releases::compare::Pair;
 use recension_engine::matching::releases::pick::{Candidate, Verdict};
+use recension_engine::matching::releases::preview::{self, Gap};
 use recension_engine::matching::releases::release::Release;
 use recension_engine::matching::{self, Matched, Pick};
 use recension_engine::scan::Summary;
@@ -217,7 +217,7 @@ pub fn picks(
             Id::Album(*position).to_string(),
             optional(album.artist.as_deref()),
             optional(album.title.as_deref()),
-            optional(pick.release.as_ref().map(release).as_deref()),
+            optional(pick.release.as_ref().map(Release::details).as_deref()),
             verdict(pick.verdict, pick.is_chosen),
         ]
     });
@@ -260,7 +260,7 @@ pub fn editions(out: &mut impl Write, matched: &Matched, everything: bool) -> io
             comparison,
         } = candidate;
         writeln!(out)?;
-        writeln!(out, "{}. {}", index + 1, printable(&release(edition)))?;
+        writeln!(out, "{}. {}", index + 1, printable(&edition.details()))?;
         if index == 0 || edition.title != candidates[0].release.title {
             let (title, artist) = (printable(&edition.title), printable(&edition.artist));
             writeln!(out, "   {title} by {artist}")?;
@@ -288,91 +288,25 @@ pub fn editions(out: &mut impl Write, matched: &Matched, everything: bool) -> io
 
 /// Prints the tracks of a release beside the files.
 fn comparison(out: &mut impl Write, matched: &Matched, candidate: &Candidate) -> io::Result<()> {
-    let Candidate {
-        release,
-        comparison,
-    } = candidate;
-    let position = |disc: usize, track: usize| {
-        let number = release.discs[disc].tracks[track].position;
-        if release.discs.len() > 1 {
-            format!("{}-{number:02}", disc + 1)
-        } else {
-            format!("{number:02}")
-        }
-    };
-    let mut rows = Vec::new();
-    for &Pair {
-        song,
-        track: place,
-        difference,
-        ..
-    } in &comparison.pairs
-    {
-        let song = &matched.files.songs[song];
-        let track = &release.discs[place.disc].tracks[place.track];
-        let difference = difference.map_or("-".to_owned(), |difference| {
-            format!("{:.1} s", difference.as_secs_f64())
-        });
-        let title = if song.title == track.title {
-            String::new()
-        } else {
-            format!("your file says {}", song.title)
+    let lines = preview::lines(&matched.files, &candidate.release, &candidate.comparison);
+    let rows = lines.into_iter().map(|line| {
+        let note = match (line.gap, line.other_title) {
+            (Some(Gap::NoFile), _) => "missing".to_owned(),
+            (Some(Gap::NoTrack), _) => "not on this release".to_owned(),
+            (None, Some(title)) => format!("your file says {title}"),
+            (None, None) => String::new(),
         };
-        rows.push((
-            place,
-            [
-                position(place.disc, place.track),
-                track.title.clone(),
-                duration(song.length),
-                difference,
-                title,
-            ],
-        ));
-    }
-    for &place in &comparison.missing {
-        let track = &release.discs[place.disc].tracks[place.track];
-        let length = track.length.map_or("-".to_owned(), duration);
-        let row = [
-            position(place.disc, place.track),
-            track.title.clone(),
-            length,
-            "-".to_owned(),
-            "missing".to_owned(),
-        ];
-        rows.push((place, row));
-    }
-    rows.sort_by_key(|(place, _)| *place);
-    let extra = comparison.extra.iter().map(|&song| {
-        let song = &matched.files.songs[song];
+        let difference = line.difference;
         [
-            "-".to_owned(),
-            song.title.clone(),
-            duration(song.length),
-            "-".to_owned(),
-            "not on this release".to_owned(),
+            line.position.unwrap_or_else(|| "-".to_owned()),
+            line.title,
+            line.length.map_or("-".to_owned(), duration),
+            difference.map_or("-".to_owned(), |it| format!("{:.1} s", it.as_secs_f64())),
+            note,
         ]
     });
-    table(out, rows.into_iter().map(|(_, row)| row).chain(extra))?;
+    table(out, rows)?;
     writeln!(out)
-}
-
-/// What distinguishes a release from others, like `1997-09-22, GB, CD, One Little
-/// Indian TPLP 71 CD`.
-fn release(release: &Release) -> String {
-    let labels = release.labels.iter().map(|label| {
-        let parts = [&label.name, &label.catalog_number];
-        let parts: Vec<_> = parts.into_iter().flatten().map(String::as_str).collect();
-        parts.join(" ")
-    });
-    let details = [
-        release.date.clone().unwrap_or_default(),
-        release.countries.join(" "),
-        release.formats(),
-    ];
-    let details = details.into_iter().chain(labels);
-    let details = details.chain([release.comment.clone()]);
-    let details: Vec<_> = details.filter(|text| !text.is_empty()).collect();
-    details.join(", ")
 }
 
 fn verdict(verdict: Verdict, is_chosen: bool) -> String {

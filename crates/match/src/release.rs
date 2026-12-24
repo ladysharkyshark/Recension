@@ -92,6 +92,26 @@ impl Release {
         texts.collect::<Vec<_>>().join(" + ")
     }
 
+    /// What distinguishes it from others, like `1997-09-22, GB, CD, One Little
+    /// Indian TPLP 71 CD`.
+    #[must_use]
+    pub fn details(&self) -> String {
+        let labels = self.labels.iter().map(|label| {
+            let parts = [&label.name, &label.catalog_number];
+            let parts: Vec<_> = parts.into_iter().flatten().map(String::as_str).collect();
+            parts.join(" ")
+        });
+        let details = [
+            self.date.clone().unwrap_or_default(),
+            self.countries.join(" "),
+            self.formats(),
+        ];
+        let details = details.into_iter().chain(labels);
+        let details = details.chain([self.comment.clone()]);
+        let details: Vec<_> = details.filter(|text| !text.is_empty()).collect();
+        details.join(", ")
+    }
+
     /// Its page on MusicBrainz.
     #[must_use]
     pub fn url(&self) -> String {

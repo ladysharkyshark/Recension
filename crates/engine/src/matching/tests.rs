@@ -418,3 +418,43 @@ fn forgets_guesses_when_the_album_changes() {
     setup.choose(&after, 0, SOUVLAKI_JP).unwrap();
     assert_eq!(picked(&setup.picks(&before)[&0]), Some(SOUVLAKI_JP));
 }
+
+#[test]
+fn remembers_a_release_without_asking_again() {
+    let setup = Setup::new(Vec::new());
+    let library = library(&[("1", NAMES)]);
+    let found = setup.match_album(&library, 0);
+    let other = found.matches.candidates[1].release.clone();
+    let requests = setup.web.requests.lock().unwrap().len();
+    let album = Known::new(&library, 0);
+    keep_release(&setup.index, album, other, &setup.preferences).unwrap();
+    assert_eq!(setup.web.requests.lock().unwrap().len(), requests);
+    let pick = &setup.picks(&library)[&0];
+    assert_eq!(picked(pick), Some(SOUVLAKI_JP));
+    assert!(pick.is_chosen);
+    assert_eq!(pick.verdict, Verdict::Kept(None));
+}
+
+#[test]
+fn looks_up_text_and_links_without_remembering() {
+    let setup = Setup::new(Vec::new());
+    let tags = [NAMES, &[("MUSICBRAINZ_ALBUMID", COOKING_CD)]].concat();
+    let library = library(&[("1", &tags)]);
+    let look_up = |text: &str| {
+        let album = Known::new(&library, 0);
+        look_up(&setup.client(), album, text, &setup.preferences)
+    };
+    let first = |text: &str| {
+        let matches = look_up(text).unwrap().matches;
+        matches.candidates[0].release.id.clone()
+    };
+    // The ID in the files isn't what they're looking for.
+    assert_eq!(first("slowdive Souvlaki"), SOUVLAKI_US);
+    assert_eq!(first(SOUVLAKI_JP), SOUVLAKI_JP);
+    let group = format!("https://musicbrainz.org/release-group/{SOUVLAKI}");
+    assert_eq!(first(&group), SOUVLAKI_US);
+    assert!(matches!(look_up(GONE), Err(Error::NoSuchRelease)));
+    let nothing = look_up("something else").unwrap().matches;
+    assert_eq!(nothing.verdict, Verdict::NoMatch);
+    assert!(setup.picks(&library).is_empty());
+}
