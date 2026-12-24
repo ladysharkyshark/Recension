@@ -88,7 +88,23 @@ the audio is decoded and checked.
 
 FLAC metadata is read by our own small reader. lofty 0.26.0 silently drops comments
 that are not valid `KEY=value` UTF-8, and keeps only the last of two comment blocks,
-so it cannot tell us what a rewrite would lose. lofty reads every other format.
+so it cannot tell us what a rewrite would lose. Opus, Vorbis and Speex have the same
+comments, so they share that reader. lofty reads every other format.
+
+## Changing tags
+
+`recension_tags::retag` turns a file into one with other tags, in memory. The sound stays
+the same to the last byte, and so does everything else that isn't a tag we know.
+
+- FLAC, Opus, Vorbis and Speex: our own writer. Damaged comments are written back as they
+  were. In FLAC, ID3 tags go away: their pictures become proper ones, and `stray_tags`
+  gives the fields that only they have.
+- MP3 and AAC: lofty takes the ID3 tag apart and puts it together again. Only frames whose
+  tags changed are replaced. ID3v1 and APE tags at the end stay.
+- MP4: lofty moves the sound when the tags grow. We check that every offset still leads to
+  the same place.
+- The result is always read again. If a tag didn't survive, or a file is too unusual to be
+  sure, that's an error and there is no new file.
 
 ## Release matching
 

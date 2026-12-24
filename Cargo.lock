@@ -6461,6 +6461,7 @@ name = "recension-tags"
 version = "0.0.0"
 dependencies = [
  "lofty",
+ "ogg_pager",
  "proptest",
  "recension-core",
  "recension-testkit",
