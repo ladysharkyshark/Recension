@@ -73,6 +73,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             total[usize::from(is_right)] += 1;
         }
     }
+    if !dump.is_empty() {
+        return Ok(());
+    }
     for (verdict, [wrong, right]) in verdicts {
         println!("{verdict}: {right} right, {wrong} other");
     }
@@ -127,6 +130,7 @@ fn song(track: &Value) -> Song {
     let isrcs = track["isrc"].as_array().into_iter().flatten();
     Song {
         title: track["title"].as_str().unwrap_or_default().to_owned(),
+        disc: track["disc"].as_u64().and_then(|disc| disc.try_into().ok()),
         length: Duration::from_millis(track["ms"].as_u64().unwrap_or_default()),
         isrcs: isrcs
             .filter_map(|isrc| isrc.as_str().map(str::to_owned))
