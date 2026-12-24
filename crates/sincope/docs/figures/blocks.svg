@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 330" width="680" style="max-width:100%;height:auto" role="img" aria-label="Three overlapping blocks of input. The start and end of each block are wrong and dropped. The middles that are kept join up exactly." font-family="system-ui, sans-serif" font-size="12">
+<rect width="680" height="330" rx="8" fill="#ffffff"/>
+<text x="16.0" y="26.0" text-anchor="start" fill="#191919" font-size="14" font-weight="600">Every block overlaps the next one</text>
+<rect x="20.0" y="62.0" width="45.0" height="36" fill="#f1f1f1" stroke="#666666"/>
+<text x="42.5" y="84.0" text-anchor="middle" fill="#191919" >drop</text>
+<rect x="65.0" y="62.0" width="160.0" height="36" fill="#eef5fd" stroke="#257de0"/>
+<text x="145.0" y="84.0" text-anchor="middle" fill="#191919" >keep</text>
+<rect x="225.0" y="62.0" width="45.0" height="36" fill="#f1f1f1" stroke="#666666"/>
+<text x="247.5" y="84.0" text-anchor="middle" fill="#191919" >drop</text>
+<text x="278.0" y="84.0" text-anchor="start" fill="#666666" >block 1</text>
+<rect x="180.0" y="124.0" width="45.0" height="36" fill="#f1f1f1" stroke="#666666"/>
+<text x="202.5" y="146.0" text-anchor="middle" fill="#191919" >drop</text>
+<rect x="225.0" y="124.0" width="160.0" height="36" fill="#eef5fd" stroke="#257de0"/>
+<text x="305.0" y="146.0" text-anchor="middle" fill="#191919" >keep</text>
+<rect x="385.0" y="124.0" width="45.0" height="36" fill="#f1f1f1" stroke="#666666"/>
+<text x="407.5" y="146.0" text-anchor="middle" fill="#191919" >drop</text>
+<text x="438.0" y="146.0" text-anchor="start" fill="#666666" >block 2</text>
+<rect x="340.0" y="186.0" width="45.0" height="36" fill="#f1f1f1" stroke="#666666"/>
+<text x="362.5" y="208.0" text-anchor="middle" fill="#191919" >drop</text>
+<rect x="385.0" y="186.0" width="160.0" height="36" fill="#eef5fd" stroke="#257de0"/>
+<text x="465.0" y="208.0" text-anchor="middle" fill="#191919" >keep</text>
+<rect x="545.0" y="186.0" width="45.0" height="36" fill="#f1f1f1" stroke="#666666"/>
+<text x="567.5" y="208.0" text-anchor="middle" fill="#191919" >drop</text>
+<text x="598.0" y="208.0" text-anchor="start" fill="#666666" >block 3</text>
+<text x="65.0" y="270.0" text-anchor="start" fill="#666666" >The parts to keep follow each other without a gap.</text>
+</svg>

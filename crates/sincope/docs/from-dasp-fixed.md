@@ -69,6 +69,8 @@ This was the biggest cause of the lost treble: a 20 kHz tone came out 2.9 dB too
 
 **Halving has its own loop.** It skips the weights that are zero.
 
+**Long filters use an FFT.** The original always multiplied samples with weights. For `Full`, sincope works with frequencies instead, which makes 96 to 48 kHz three times faster.
+
 **It finds out what the CPU can do.** The original was compiled for one kind of CPU. sincope uses AVX2 if it is there.
 
 **One channel at a time.** The original took all channels together and returned them interleaved. A stage handles one, which keeps it simple. `Channels` is a layer on top that does what the original did.
@@ -91,15 +93,11 @@ soxr's HQ setting uses a steeper filter than sincope does. Steeper means longer,
 
 | | sincope | sincope without AVX2 | soxr |
 |---|---|---|---|
-| 44.1 to 48 kHz, `Fast` | 14 ms | 19 ms | 25 ms |
-| 44.1 to 48 kHz, `Full` | 25 ms | 36 ms | 25 ms |
-| 96 to 48 kHz, `Fast` | 7 ms | 12 ms | 19 ms |
-| 96 to 48 kHz, `Full` | 36 ms | 64 ms | 17 ms |
+| 44.1 to 48 kHz, `Fast` | 13 ms | 19 ms | 25 ms |
+| 44.1 to 48 kHz, `Full` | 17 ms | 21 ms | 23 ms |
+| 96 to 48 kHz, `Fast` | 7 ms | 11 ms | 19 ms |
+| 96 to 48 kHz, `Full` | 12 ms | 15 ms | 17 ms |
 
-- **`Fast`** is what sincope is tuned for. Up to there, both are equally clean. Above it, unwanted signals get through.
-- **`Full`** is about as steep as soxr HQ, and also keeps the range above 20 kHz clean. soxr's time hardly depends on how steep the filter is, and sincope's does. For 96 to 48 kHz, the steep filter also can't skip any weights.
+- **`Fast`** is clean up to 20 kHz. Up to there, both are equally clean. Above it, unwanted signals get through.
+- **`Full`** is about as steep as soxr HQ, and also keeps the range above 20 kHz clean. Both use an FFT for this.
 - soxr's 32-bit code uses SSE, which handles 4 numbers at a time, like sincope without AVX2.
-
-## Still to come
-
-- A steep filter that is as fast as soxr's for 96 to 48 kHz

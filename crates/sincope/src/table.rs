@@ -16,7 +16,7 @@
 //! Splitting a filter into rows like this is called a
 //! [polyphase filter](https://ccrma.stanford.edu/~jos/sasp/Polyphase_Decomposition.html).
 
-use crate::filter::WindowedSinc;
+use crate::{fft, filter::WindowedSinc};
 
 /// One row of weights for each of `ROWS` positions between two input samples.
 ///
@@ -178,6 +178,74 @@ impl<const PAIRS: usize> HalfBand<PAIRS> {
             centre: (filter.unscaled_at(0.0) / sum) as f32,
             weights,
         }
+    }
+}
+
+/// A long filter as a spectrum, for [`Spectral`](crate::stage::Spectral).
+///
+/// Applying it takes one multiplication per frequency, however long the filter
+/// is. It either halves or doubles the rate, so `UP / DOWN` is 1 / 2 or 2 / 1.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Spectrum<const UP: usize, const DOWN: usize> {
+    /// How much to multiply each frequency with, in the order of
+    /// [`fft::position`].
+    pub(crate) gains: [f32; fft::LARGE],
+    /// Samples at each end of a block of input that only help to compute the
+    /// others.
+    pub(crate) overlap: usize,
+}
+
+impl<const UP: usize, const DOWN: usize> Spectrum<UP, DOWN> {
+    /// Samples in a block of input.
+    pub(crate) const INPUT: usize = fft::LARGE / UP;
+
+    /// Work out the spectrum.
+    ///
+    /// The filter has to be designed for the higher of the two rates.
+    ///
+    /// # Panics
+    ///
+    /// If the ratio isn't 1 / 2 or 2 / 1, or if the filter is longer than 1024
+    /// samples. In a `const` or `static`, that is a compile error.
+    #[must_use]
+    pub const fn new(filter: &WindowedSinc) -> Self {
+        assert!(
+            UP == 1 && DOWN == 2 || UP == 2 && DOWN == 1,
+            "the rate must be halved or doubled"
+        );
+        assert!(
+            filter.taps() <= fft::LARGE / 2,
+            "the filter is too long. Use a lower attenuation or a wider transition"
+        );
+
+        let mut half = [0.0; fft::LARGE / 2];
+        let mut i = 0;
+        while i <= filter.reach() && i < half.len() {
+            half[i] = filter.unscaled_at(i as f64);
+            i += 1;
+        }
+        let spectrum = fft::symmetric_spectrum(&half);
+
+        // The gain at 0 Hz should be 1. The transforms multiply by the number of
+        // input samples, so this takes that out as well.
+        let scale = 1.0 / (spectrum[0] * Self::INPUT as f64);
+        let mut gains = [0.0; fft::LARGE];
+        let mut i = 0;
+        while i < fft::LARGE {
+            gains[fft::position(i)] = (spectrum[i] * scale) as f32;
+            i += 1;
+        }
+
+        Self {
+            gains,
+            // In input samples, and a whole number of output samples.
+            overlap: filter.reach().div_ceil(2) * 2 / UP,
+        }
+    }
+
+    /// New input samples in each block.
+    pub(crate) const fn step(&self) -> usize {
+        Self::INPUT - 2 * self.overlap
     }
 }
 

@@ -82,7 +82,7 @@ pub fn measure(stage: &mut impl Stage, from: f64, to: f64, frequency: f64) -> (f
 /// Cuts the same input up in random ways, and expects the same output.
 pub fn assert_chunks_make_no_difference(new: impl Fn() -> Box<dyn Stage>) {
     let mut random = Random(2);
-    let input = random.noise(3000);
+    let input = random.noise(12_000);
     let expected = {
         let mut stage = new();
         let mut output = vec![0.0; stage.output_len(input.len())];

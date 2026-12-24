@@ -201,3 +201,29 @@ After the first step the rate is 96 kHz, and frequencies are mirrored around 48 
 In the code: `first_response` in [`quality.rs`](../src/quality.rs) and `Chain` in [`stage.rs`](../src/stage.rs).
 
 Read more: [Optimizing the half-band filters in multistage decimation and interpolation](https://www.dsprelated.com/showarticle/903.php), on DSPRelated.
+
+## 13. Very steep filters, with frequencies instead of samples
+
+`Full` has to go from keeping everything to removing everything within about 2 kHz. That takes a long filter: 362 weights from 96 to 48 kHz. Multiplying each output with all of them is slow, however well the loop is written.
+
+A filter is much simpler for frequencies than for samples: keep this one, remove that one. That is one multiplication for each frequency, and the length of the filter doesn't matter. So `Spectral`:
+
+1. turns a block of 2048 samples into 2048 frequencies
+2. multiplies each frequency with the filter's gain
+3. turns them back into samples
+
+The [fast Fourier transform](https://en.wikipedia.org/wiki/Cooley%E2%80%93Tukey_FFT_algorithm) (FFT) does steps 1 and 3 quickly.
+
+**Changing the rate** happens between the steps. To halve it, the upper half of the frequencies is added to the lower half, and step 3 makes 1024 samples instead of 2048. The filter has removed what would get in the way. To double it, all frequencies are repeated, and the filter removes the copy.
+
+**Blocks have wrong ends.** An FFT treats a block as if it repeats forever, so near the start, the filter reaches around to the end. Those samples are dropped, and blocks overlap to make up for it:
+
+![Three overlapping blocks, where only the middle parts are kept](figures/blocks.svg)
+
+**Two blocks at once.** An FFT works with complex numbers, which have two parts. Audio only needs one, so the second part holds the next block. They never mix, because the filter is symmetric.
+
+**From 44.1 to 48 kHz**, the rate is doubled first, with the steep filter. Now there is nothing between 22.05 and 66.15 kHz, so the table that goes from 88.2 to 48 kHz has a lot of room. It has 80 rows of 18 weights, instead of 160 rows of about 190.
+
+In the code: [`fft.rs`](../src/fft.rs), `Spectrum` in [`table.rs`](../src/table.rs) and `Spectral` in [`stage.rs`](../src/stage.rs).
+
+Read more: [FFT convolution](https://www.dspguide.com/ch18/2.htm), from the DSP guide, [Overlap-save](https://en.wikipedia.org/wiki/Overlap%E2%80%93save_method), on Wikipedia, and [the Stockham FFT](http://wwwa.pikara.ne.jp/okojisan/otfft-en/stockham1.html).

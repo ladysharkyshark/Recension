@@ -9,7 +9,8 @@
 //!
 //! - [`Fast`] keeps everything up to 20 kHz clean. Unwanted frequencies can end
 //!   up above that, where nearly nobody hears them.
-//! - [`Full`] allows no unwanted frequencies at all, at several times the work.
+//! - [`Full`] allows no unwanted frequencies at all. It takes a bit longer, and
+//!   its output lags further behind.
 //!
 //! You can write your own, and use [`convert!`](crate::convert!) to build its
 //! filters.
@@ -51,7 +52,7 @@ impl Quality for Fast {
     };
 }
 
-/// Clean everywhere, and slower.
+/// Clean everywhere, and a bit slower.
 ///
 /// Keeps 90.7% of what the lower rate can hold: up to 20 kHz at 44.1 kHz, and
 /// 21.8 kHz at 48 kHz. From there it fades out, and nothing is mirrored.
@@ -146,6 +147,18 @@ impl Profile {
             passband: keep,
             stopband: middle as f64 - keep,
             attenuation: self.attenuation,
+        }
+    }
+
+    /// The filter for a last step: from `middle` to the final rate, when the rate
+    /// was first doubled with the filter `first`.
+    ///
+    /// That one left nothing above its stopband, so there is a lot of room.
+    #[must_use]
+    pub const fn last_response(self, first: Response, middle: u32) -> Response {
+        Response {
+            stopband: middle as f64 - first.stopband,
+            ..first
         }
     }
 }

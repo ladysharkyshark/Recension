@@ -19,7 +19,10 @@
 // The only `unsafe` in the crate is in `for_this_cpu`.
 #![allow(unsafe_code)]
 
-use crate::table::{HalfBand, Table};
+use crate::{
+    fft::{self, Buffer},
+    table::{HalfBand, Spectrum, Table},
+};
 
 /// Outputs that are computed together by [`block`].
 pub(crate) const LANES: usize = 8;
@@ -178,4 +181,63 @@ fn halve_generic<const PAIRS: usize>(
         }
     }
     *output = sums;
+}
+
+for_this_cpu! {
+    /// Apply a long filter to two blocks of input, and change the rate.
+    ///
+    /// The second block starts [`Spectrum::step`] samples after the first.
+    /// `output` gets the new samples of both.
+    fn spectral<const UP, const DOWN>(
+        spectrum: &Spectrum<UP, DOWN>,
+        input: &[f32],
+        output: &mut [f32],
+    ) = spectral_generic;
+}
+
+#[inline(always)]
+fn spectral_generic<const UP: usize, const DOWN: usize>(
+    spectrum: &Spectrum<UP, DOWN>,
+    input: &[f32],
+    output: &mut [f32],
+) {
+    let len = Spectrum::<UP, DOWN>::INPUT;
+    let step = spectrum.step();
+    let (mut a, mut b) = (Buffer::ZERO, Buffer::ZERO);
+
+    // A transform works on complex numbers, but audio is real. So one block goes
+    // into the real part and another into the imaginary part. The filter is
+    // symmetric, which makes its spectrum real, so they never mix.
+    a.re[..len].copy_from_slice(&input[..len]);
+    a.im[..len].copy_from_slice(&input[step..][..len]);
+    let [frequencies, filtered] = fft::forward(len, &mut a, &mut b);
+
+    let (low, high) = spectrum.gains.split_at(fft::SMALL);
+    for (from, to) in [
+        (&frequencies.re, &mut filtered.re),
+        (&frequencies.im, &mut filtered.im),
+    ] {
+        let (from_low, from_high) = from.split_at(fft::SMALL);
+        let (to_low, to_high) = to.split_at_mut(fft::SMALL);
+        for i in 0..fft::SMALL {
+            if UP == 1 {
+                // Halving the rate folds the upper half of the frequencies onto
+                // the lower half. The filter has removed what would be in the
+                // way.
+                let kept = from_low[i].algebraic_mul(low[i]);
+                to_low[i] = kept.algebraic_add(from_high[i].algebraic_mul(high[i]));
+            } else {
+                // Doubling it repeats all frequencies, and the filter removes
+                // the copy.
+                to_low[i] = from_low[i] * low[i];
+                to_high[i] = from_low[i] * high[i];
+            }
+        }
+    }
+    let [result, _] = fft::inverse(len * UP / DOWN, filtered, frequencies);
+
+    let skip = spectrum.overlap * UP / DOWN;
+    let (first, second) = output.split_at_mut(step * UP / DOWN);
+    first.copy_from_slice(&result.re[skip..][..first.len()]);
+    second.copy_from_slice(&result.im[skip..][..second.len()]);
 }
