@@ -92,3 +92,31 @@ fn halves_the_level_at_the_cutoff() {
         assert!((gain(&curve, cutoff, rate) - 0.5).abs() < 0.001);
     }
 }
+
+/// Kaiser's estimate is worst for short filters that only have weights at whole
+/// samples, such as the first step from 192 to 48 kHz. This tries many.
+#[test]
+fn short_filters_remove_enough_too() {
+    let rate = 192_000.0;
+    for attenuation in (52..=160).step_by(6).map(f64::from) {
+        for stopband in (22_000..80_000).step_by(1900).map(f64::from) {
+            let filter = response(20_000.0, stopband, attenuation).design(rate);
+            let weights: Vec<f64> = (0..=filter.reach()).map(|i| filter.at(i as f64)).collect();
+            let sum = weights[0] + 2.0 * weights[1..].iter().sum::<f64>();
+            for i in 0..=300 {
+                // Look more closely near the edge, where it is worst.
+                let part = f64::from(i) / 300.0;
+                let frequency = stopband + (rate / 2.0 - stopband) * part * part;
+                let step = 2.0 * PI * frequency / rate;
+                let half: f64 = (1..weights.len())
+                    .map(|i| weights[i] * (step * i as f64).cos())
+                    .sum();
+                let level = decibels((weights[0] + 2.0 * half) / sum);
+                assert!(
+                    level < -attenuation,
+                    "stopband {stopband}: {level:.1} dB at {frequency:.0} Hz, not -{attenuation}"
+                );
+            }
+        }
+    }
+}

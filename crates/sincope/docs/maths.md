@@ -86,7 +86,7 @@ The work per output sample is proportional to `N`, so the transition decides the
 
 Why 24.1 kHz is enough for 44.1 to 48 kHz: the mirror image of a frequency `f` is at `44.1 - f`. Everything up to 20 kHz has its image at 24.1 kHz or above, so all of those are removed. Only frequencies between 20 and 22.05 kHz leave an image behind, and that image is above 22.05 kHz, where it can't be heard.
 
-The two formulas are estimates, so sincope aims a little higher and [tests the finished filter](../tests/response.rs).
+The two formulas are estimates, so sincope aims a little higher and [tests the finished filter](../tests/response.rs). Short filters are the furthest off, so they get an extra 3 dB. The length is rounded up to a whole sample, which also helps by several dB.
 
 In the code: `Response::design` in [`filter.rs`](../src/filter.rs).
 
@@ -186,3 +186,18 @@ Both reorder additions. Floating-point results depend on the order, in the last 
 **Newer CPUs.** A program for any x86-64 CPU can only use instructions from 2003, with 4 numbers at a time. AVX2 has 8. The loops are compiled for both, and the crate picks one when it runs.
 
 In the code: [`kernel.rs`](../src/kernel.rs).
+
+## 12. A quarter of the rate, in two steps
+
+From 192 to 48 kHz, it is cheaper to halve twice than to do it at once. The first filter can be very short, because the second one cleans up after it.
+
+After the first step the rate is 96 kHz, and frequencies are mirrored around 48 kHz. To end up below 20 kHz, one has to start above 76 kHz. So the first filter keeps everything up to 20 kHz, removes everything from 76 kHz, and is free to do anything in between:
+
+| | Keep up to | Remove from | Pairs of weights |
+|---|---|---|---|
+| 192 to 96 kHz | 20 kHz | 76 kHz | 8 |
+| 96 to 48 kHz | 20 kHz | 28 kHz | 26 |
+
+In the code: `first_response` in [`quality.rs`](../src/quality.rs) and `Chain` in [`stage.rs`](../src/stage.rs).
+
+Read more: [Optimizing the half-band filters in multistage decimation and interpolation](https://www.dsprelated.com/showarticle/903.php), on DSPRelated.
