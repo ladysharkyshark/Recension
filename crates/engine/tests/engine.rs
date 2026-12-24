@@ -37,6 +37,7 @@ fn setup() -> Setup {
         library,
         index: folder.path().join("data/recension/index.db"),
         covers: folder.path().join("covers"),
+        last_page: folder.path().join("last-page"),
         first_page: FirstPage::default(),
         theme: Theme::default(),
     };
@@ -162,6 +163,7 @@ fn refuses_to_put_its_files_into_the_library() {
             library: folder.path().join(library),
             index: folder.path().join(index),
             covers: folder.path().join("covers"),
+            last_page: folder.path().join("last-page"),
             first_page: FirstPage::default(),
             theme: Theme::default(),
         })
@@ -179,6 +181,7 @@ fn refuses_to_put_its_files_into_the_library() {
         library: real.clone(),
         index: folder.path().join("index.db"),
         covers: real.join("covers"),
+        last_page: real.join("last-page"),
         first_page: FirstPage::default(),
         theme: Theme::default(),
     });

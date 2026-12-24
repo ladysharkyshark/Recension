@@ -15,6 +15,7 @@ use crate::covers;
 use crate::info::{Selected, path};
 use crate::main_window::MainWindow;
 use crate::rows::names;
+use crate::sentence;
 use crate::sidebar::{Page, thousands};
 
 impl MainWindow {
@@ -287,12 +288,7 @@ impl MainWindow {
 /// Like `No lyrics, no title`.
 fn describe(problems: &[Problem]) -> String {
     let problems: Vec<_> = problems.iter().map(Problem::to_string).collect();
-    let text = problems.join(", ");
-    // They're all words in the middle of a sentence.
-    let mut letters = text.chars();
-    letters.next().map_or_else(String::new, |first| {
-        first.to_uppercase().chain(letters).collect()
-    })
+    sentence(&problems.join(", "))
 }
 
 fn heading(text: String) -> impl IntoElement {

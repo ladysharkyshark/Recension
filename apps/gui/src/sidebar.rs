@@ -2,9 +2,9 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::{ActiveTheme, Icon};
+use gpui_kit::component::{ActiveTheme, Icon, h_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{Context, Pixels, div, px};
+use gpui_kit::{Context, Pixels, Role, TestSupportExt, div, px};
 use recension_engine::core::problem::ProblemKind;
 
 use crate::main_window::MainWindow;
@@ -20,6 +20,7 @@ pub enum Page {
     Albums,
     Tracks,
     ToFix(ProblemKind),
+    Settings,
 }
 
 impl Page {
@@ -29,6 +30,7 @@ impl Page {
             Self::Albums => "Albums",
             Self::Tracks => "Tracks",
             Self::ToFix(kind) => title(kind),
+            Self::Settings => "Settings",
         }
     }
 }
@@ -45,6 +47,27 @@ impl MainWindow {
             (Page::Tracks, IconName::Music, self.library.tracks().len()),
         ]
         .map(|(page, icon, count)| self.sidebar_item(page, count, cx).icon(icon));
+        // Like the kit's items, which can't be in the footer.
+        let is_open = self.page == Page::Settings;
+        let theme = cx.theme();
+        let (accent, foreground) = (theme.sidebar_accent, theme.sidebar_accent_foreground);
+        let settings = h_flex()
+            .id("settings")
+            .test_support()
+            .role(Role::Button)
+            .aria_label("Settings")
+            .w_full()
+            .h(px(28.))
+            .px_2()
+            .gap_2()
+            .rounded(theme.radius)
+            .text_sm()
+            .cursor_pointer()
+            .hover(|item| item.bg(accent.opacity(0.8)).text_color(foreground))
+            .when(is_open, |item| item.bg(accent).text_color(foreground))
+            .on_click(cx.listener(|this, _, _, cx| this.show(Page::Settings, cx)))
+            .child(Icon::new(IconName::Settings))
+            .child("Settings");
         let to_fix = ProblemKind::ALL.iter().zip(self.counts);
         let to_fix = to_fix.map(|(&kind, count)| {
             let color = if count > 0 {
@@ -59,6 +82,7 @@ impl MainWindow {
         Sidebar::new("sidebar")
             .collapsible(false)
             .w(WIDTH)
+            .footer(settings)
             .child(SidebarGroup::new("Library").child(SidebarMenu::new().children(library)))
             .child(SidebarGroup::new("To fix").child(SidebarMenu::new().children(to_fix)))
     }

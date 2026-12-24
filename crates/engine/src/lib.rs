@@ -21,7 +21,7 @@ pub mod covers;
 pub mod files;
 pub mod scan;
 
-use config::Config;
+use config::{Config, FirstPage};
 use covers::Covers;
 use files::Disk;
 use scan::{Event, Options, Summary};
@@ -66,7 +66,7 @@ impl Engine {
     /// If Recension's own files would be inside the library.
     pub fn new(config: Config) -> Result<Self, Error> {
         let library = real_path(&config.library);
-        for own in [&config.index, &config.covers] {
+        for own in [&config.index, &config.covers, &config.last_page] {
             if real_path(own).starts_with(&library) {
                 return Err(Error::InsideLibrary(own.clone()));
             }
@@ -78,6 +78,35 @@ impl Engine {
     #[must_use]
     pub const fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// The page to start with. This is never [`FirstPage::Last`], but whatever
+    /// that was.
+    #[must_use]
+    pub fn first_page(&self) -> FirstPage {
+        if self.config.first_page != FirstPage::Last {
+            return self.config.first_page;
+        }
+        let name = fs::read_to_string(&self.config.last_page).unwrap_or_default();
+        let mut pages = FirstPage::ALL.into_iter();
+        pages
+            .find(|&page| page != FirstPage::Last && page.name() == name)
+            .unwrap_or_default()
+    }
+
+    /// Notes which page is open, if the settings say to start with the last one.
+    ///
+    /// # Errors
+    ///
+    /// If the note can't be written. Then an older page may come first.
+    pub fn remember_page(&self, page: FirstPage) -> io::Result<()> {
+        if self.config.first_page != FirstPage::Last {
+            return Ok(());
+        }
+        if let Some(folder) = self.config.last_page.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        fs::write(&self.config.last_page, page.name())
     }
 
     /// The library as of the last scan. It's empty before the first one.

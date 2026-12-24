@@ -17,19 +17,21 @@ use gpui_kit::{
     AnyElement, Context, Decorations, Entity, SharedString, Subscription, TestSupportExt, Window,
     div, px,
 };
-use recension_engine::config::FirstPage;
+use recension_engine::config::{Change, FirstPage, Folders};
 use recension_engine::core::library::{AlbumOrder, Filter, Library};
 use recension_engine::core::problem::ProblemKind;
-use recension_engine::core::text::count;
+use recension_engine::core::text::{count, printable};
 use recension_engine::covers::Covers;
 use recension_engine::scan::{Event, Options};
 use recension_engine::{Engine, Error, RunningScan};
 
 use crate::artists::Artists;
 use crate::covers::CoverStore;
+use crate::folder::{Chosen, FolderField};
 use crate::info::{self, Selected, Tab};
 use crate::list::List;
 use crate::rows::{Kind, Rows};
+use crate::settings::apply_theme;
 use crate::shelf::Shelf;
 use crate::sidebar::{Page, thousands};
 use crate::{Scan, Search};
@@ -42,7 +44,10 @@ const MOST_WARNINGS: usize = 5;
 
 /// A sidebar, a page with a list, and details about one thing in it.
 pub struct MainWindow {
-    engine: Engine,
+    pub engine: Engine,
+    pub folders: Folders,
+    /// Where the music is, for the settings page.
+    pub folder: Entity<FolderField>,
     pub library: Arc<Library>,
     /// How often each problem occurs, in the order of [`ProblemKind::ALL`].
     pub counts: [usize; ProblemKind::ALL.len()],
@@ -65,12 +70,12 @@ pub struct MainWindow {
     pub tab: Tab,
     is_loading: bool,
     is_first_load: bool,
-    scan: Option<CurrentScan>,
+    pub scan: Option<CurrentScan>,
     message: Option<Message>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 5],
 }
 
-struct CurrentScan {
+pub struct CurrentScan {
     running: RunningScan,
     newest: Option<Event>,
 }
@@ -83,7 +88,15 @@ struct Message {
 }
 
 impl MainWindow {
-    pub fn new(engine: Engine, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        engine: Engine,
+        folders: Folders,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        apply_theme(engine.config().theme, window, cx);
+        let library = engine.config().library.to_string_lossy().into_owned();
+        let folder = cx.new(|cx| FolderField::new(library, window, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         search.update(cx, |search, cx| search.focus(window, cx));
         let covers = cx.new(|_| CoverStore::default());
@@ -99,6 +112,13 @@ impl MainWindow {
                 }
             }),
             cx.subscribe(&table, Self::on_table_event),
+            cx.subscribe_in(&folder, window, |this, _, event, window, cx| {
+                let (Chosen::Typed(path) | Chosen::Picked(path)) = event;
+                this.change_setting(&Change::Library(path.clone()), window, cx);
+            }),
+            cx.observe_window_appearance(window, |this, window, cx| {
+                apply_theme(this.engine.config().theme, window, cx);
+            }),
             cx.observe(&covers, |this, _, cx| {
                 this.table.update(cx, |_, cx| cx.notify());
                 cx.notify();
@@ -106,6 +126,8 @@ impl MainWindow {
         ];
         let mut this = Self {
             engine,
+            folders,
+            folder,
             library: Arc::default(),
             counts: Default::default(),
             page: Page::default(),
@@ -149,6 +171,17 @@ impl MainWindow {
     /// Goes to another page.
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
         self.page = page;
+        let to_remember = match page {
+            Page::Artists => Some(FirstPage::Artists),
+            Page::Albums => Some(FirstPage::Albums),
+            Page::Tracks => Some(FirstPage::Tracks),
+            Page::ToFix(_) => Some(FirstPage::ToFix),
+            Page::Settings => None,
+        };
+        if let Some(page) = to_remember {
+            // If this fails, it only starts with another page next time.
+            drop(self.engine.remember_page(page));
+        }
         if let (Page::Artists, Some(album)) = (page, self.selected_album()) {
             self.artists.go_to_artist_of(album);
         }
@@ -188,7 +221,7 @@ impl MainWindow {
             text: &text,
             problem: match self.page {
                 Page::ToFix(kind) => Some(kind),
-                Page::Artists | Page::Albums | Page::Tracks => None,
+                _ => None,
             },
         });
         self.library.sort_albums(&mut found.albums, self.order);
@@ -207,6 +240,7 @@ impl MainWindow {
                 self.fill_table(Kind::Album, found.albums, cx);
             }
             Page::Tracks => self.fill_table(Kind::Track, found.tracks, cx),
+            Page::Settings => {}
             Page::ToFix(ProblemKind::Unreadable) => {
                 let files = found.unreadable.into_iter();
                 self.queue = files.map(Selected::Unreadable).collect();
@@ -257,8 +291,9 @@ impl MainWindow {
     }
 
     fn first_page(&self) -> Page {
-        match self.engine.config().first_page {
-            FirstPage::Albums => Page::Albums,
+        match self.engine.first_page() {
+            // It's never the last one, because that's another one's name.
+            FirstPage::Albums | FirstPage::Last => Page::Albums,
             FirstPage::Artists => Page::Artists,
             FirstPage::Tracks => Page::Tracks,
             FirstPage::ToFix => {
@@ -298,21 +333,22 @@ impl MainWindow {
                 self.counts = ProblemKind::ALL.map(|kind| library.count(kind));
                 self.library = Arc::new(library);
                 self.artists.load(&self.library);
-                if self.is_first_load {
-                    self.is_first_load = false;
+                // Leaves whoever was quicker where they are.
+                if self.is_first_load && self.page == Page::default() {
                     self.page = self.first_page();
                 }
+                self.is_first_load = false;
                 self.covers.update(cx, |store, cx| {
                     store.set_library(Arc::clone(&self.library), Arc::new(covers), cx);
                 });
                 self.update_rows(cx);
             }
-            Err(error) => self.message = Some(Message::error(&error)),
+            Err(error) => self.message = Some(Message::error(error.to_string())),
         }
         cx.notify();
     }
 
-    fn start_scan(&mut self, cx: &mut Context<Self>) {
+    pub fn start_scan(&mut self, cx: &mut Context<Self>) {
         if self.scan.is_some() {
             return;
         }
@@ -331,6 +367,10 @@ impl MainWindow {
         })
         .detach();
         cx.notify();
+    }
+
+    pub fn show_error(&mut self, text: SharedString) {
+        self.message = Some(Message::error(text));
     }
 
     /// Returns whether the scan is still going.
@@ -357,7 +397,7 @@ impl MainWindow {
                     warnings: summary.warnings().into_iter().map(Into::into).collect(),
                     is_error: false,
                 },
-                Err(error) => Message::error(&error),
+                Err(error) => Message::error(error.to_string()),
             });
             // Even a scan that fails halfway may have saved something.
             self.load(cx);
@@ -366,7 +406,7 @@ impl MainWindow {
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        h_flex()
+        let bar = h_flex()
             .h(px(52.))
             .flex_none()
             .pl_5()
@@ -388,24 +428,33 @@ impl MainWindow {
             .when(self.page == Page::Artists, |bar| {
                 bar.child(self.render_artist_switch(cx))
             })
-            .child(div().flex_1())
-            .child(
-                div().w(px(250.)).flex_shrink(1.).child(
-                    Input::new(&self.search)
-                        .id("search")
-                        .prefix(Icon::new(IconName::Search).text_color(cx.theme().muted_foreground))
-                        .cleanable(true),
-                ),
-            )
-            .child(
-                Button::new("scan")
-                    .icon(IconName::RefreshCw)
-                    .label("Scan")
-                    .outline()
-                    .tooltip("Look for new and changed files")
-                    .loading(self.scan.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| this.start_scan(cx))),
-            )
+            .child(div().flex_1());
+        if self.page == Page::Settings {
+            let file = printable(&self.folders.config_file().to_string_lossy());
+            return bar.child(
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(format!("Saved in {file}")),
+            );
+        }
+        bar.child(
+            div().w(px(250.)).flex_shrink(1.).child(
+                Input::new(&self.search)
+                    .id("search")
+                    .prefix(Icon::new(IconName::Search).text_color(cx.theme().muted_foreground))
+                    .cleanable(true),
+            ),
+        )
+        .child(
+            Button::new("scan")
+                .icon(IconName::RefreshCw)
+                .label("Scan")
+                .outline()
+                .tooltip("Look for new and changed files")
+                .loading(self.scan.is_some())
+                .on_click(cx.listener(|this, _, _, cx| this.start_scan(cx))),
+        )
     }
 
     /// Switches between covers and the table.
@@ -495,6 +544,7 @@ impl MainWindow {
             Page::Tracks => (self.table.read(cx).delegate().positions.len(), "track"),
             Page::ToFix(ProblemKind::Unreadable) => (self.queue.len(), "unreadable file"),
             Page::ToFix(_) => (self.queue.len(), "album"),
+            Page::Settings => (self.library.tracks().len(), "track"),
         };
         let plural = if number == 1 { "" } else { "s" };
         let shown: SharedString = format!("{} {thing}{plural}", thousands(number)).into();
@@ -552,7 +602,9 @@ impl MainWindow {
     }
 
     fn render_content(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let is_empty = self.library.tracks().is_empty() && self.library.unreadable().is_empty();
+        let is_empty = self.page != Page::Settings
+            && self.library.tracks().is_empty()
+            && self.library.unreadable().is_empty();
         if is_empty {
             let is_busy = self.is_loading || self.scan.is_some();
             return v_flex()
@@ -579,6 +631,7 @@ impl MainWindow {
                 .into_any_element()
         };
         let list = match self.page {
+            Page::Settings => return self.render_settings(cx),
             Page::ToFix(kind) => return self.render_to_fix(kind, window, cx),
             Page::Artists => self.render_artists(cx),
             Page::Albums if !self.shows_table => self.render_shelf(cx),
@@ -641,9 +694,9 @@ impl Render for MainWindow {
 }
 
 impl Message {
-    fn error(error: &Error) -> Self {
+    fn error(text: impl Into<SharedString>) -> Self {
         Self {
-            text: error.to_string().into(),
+            text: text.into(),
             warnings: Vec::new(),
             is_error: true,
         }

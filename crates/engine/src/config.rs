@@ -21,6 +21,8 @@ pub struct Config {
     pub index: PathBuf,
     /// A folder for small versions of covers. It can be deleted at any time.
     pub covers: PathBuf,
+    /// A file for the page that was open last.
+    pub last_page: PathBuf,
     /// What the window starts with.
     pub first_page: FirstPage,
     /// The window's colours.
@@ -40,6 +42,8 @@ pub enum FirstPage {
     Tracks,
     /// Whatever has the most to fix.
     ToFix,
+    /// The one that was open last.
+    Last,
 }
 
 /// The window's colours.
@@ -57,7 +61,13 @@ pub enum Theme {
 
 impl FirstPage {
     /// Every choice, in the order to show them.
-    pub const ALL: [Self; 4] = [Self::Albums, Self::Artists, Self::Tracks, Self::ToFix];
+    pub const ALL: [Self; 5] = [
+        Self::Albums,
+        Self::Artists,
+        Self::Tracks,
+        Self::ToFix,
+        Self::Last,
+    ];
 
     /// The word for it in the settings file.
     #[must_use]
@@ -67,6 +77,7 @@ impl FirstPage {
             Self::Artists => "artists",
             Self::Tracks => "tracks",
             Self::ToFix => "to-fix",
+            Self::Last => "last",
         }
     }
 }
@@ -166,6 +177,7 @@ pub struct Folders {
     home: PathBuf,
     config: PathBuf,
     data: PathBuf,
+    state: PathBuf,
     cache: PathBuf,
 }
 
@@ -191,6 +203,7 @@ impl Folders {
         Ok(Self {
             config: folder("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
             data: folder("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")),
+            state: folder("XDG_STATE_HOME").unwrap_or_else(|| home.join(".local/state")),
             cache: folder("XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache")),
             home,
         })
@@ -271,6 +284,7 @@ impl Config {
             library,
             index: folders.data.join("recension/index.db"),
             covers: folders.cache.join("recension/covers"),
+            last_page: folders.state.join("recension/last-page"),
             first_page: values.first_page,
             theme: values.theme,
         })
