@@ -21,7 +21,9 @@ pub mod covers;
 pub mod files;
 pub mod lossy;
 pub mod matching;
+mod pool;
 pub mod scan;
+pub mod target;
 mod trash;
 
 use config::{Config, FirstPage};

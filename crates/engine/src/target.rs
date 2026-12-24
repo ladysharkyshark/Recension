@@ -1,18 +1,21 @@
-//! Changes files in the copy.
+//! Changes files, in the lossy copy and in the library.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use recension_index::Stamp;
+use rustix::fs::{Advice, fadvise};
 
 use crate::files::stamp;
-use crate::trash::{rename_new, trash};
+pub use crate::trash::Trashed;
+use crate::trash::{rename_new, restore, trash};
 
-/// Unfinished files go into this folder in the copy.
+/// Unfinished files go into this folder inside of the other one.
 pub(crate) const WORK: &str = ".recension-unfinished";
 
-/// The folder with the copy. Tests use one that can fail.
+/// A folder whose files we may change. Tests use one that can fail.
 ///
 /// All paths are relative to that folder.
 pub trait Target {
@@ -23,6 +26,13 @@ pub trait Target {
     /// If that can't be told.
     fn stamp(&self, file: &Path) -> io::Result<Option<Stamp>>;
 
+    /// Opens a file for reading.
+    ///
+    /// # Errors
+    ///
+    /// If that's not possible.
+    fn open(&self, file: &Path) -> io::Result<File>;
+
     /// Creates a file and waits until it's safely on the disk.
     ///
     /// # Errors
@@ -30,14 +40,15 @@ pub trait Target {
     /// If it exists or can't be written.
     fn create(&self, file: &Path, content: &mut Content<'_>) -> io::Result<Stamp>;
 
-    /// Whether a file has exactly this content.
+    /// Whether a file has exactly this content. As far as the system allows, this
+    /// reads what's really on the disk, and not a copy in memory.
     ///
     /// # Errors
     ///
     /// If one of them can't be read.
     fn is_same(&self, file: &Path, content: &mut dyn Read) -> io::Result<bool>;
 
-    /// Moves a file within the copy, and creates the folder for it.
+    /// Moves a file within the folder, and creates the folder for it.
     ///
     /// # Errors
     ///
@@ -50,7 +61,14 @@ pub trait Target {
     /// # Errors
     ///
     /// If that's not possible. Then the file is still there.
-    fn trash(&self, file: &Path) -> io::Result<()>;
+    fn trash(&self, file: &Path) -> io::Result<Trashed>;
+
+    /// Moves a file from the trash back to where it was.
+    ///
+    /// # Errors
+    ///
+    /// If that's not possible, or if there's another file now.
+    fn restore(&self, file: &Trashed) -> io::Result<()>;
 
     /// Deletes a file for good.
     ///
@@ -117,6 +135,10 @@ impl Target for Folder {
         }
     }
 
+    fn open(&self, file: &Path) -> io::Result<File> {
+        File::open(self.root.join(file))
+    }
+
     fn create(&self, file: &Path, content: &mut Content<'_>) -> io::Result<Stamp> {
         let path = self.root.join(file);
         fs::create_dir_all(path.parent().unwrap_or(&self.root))?;
@@ -132,6 +154,8 @@ impl Target for Folder {
     fn is_same(&self, file: &Path, content: &mut dyn Read) -> io::Result<bool> {
         const CHUNK: usize = 1 << 20;
         let mut file = File::open(self.root.join(file))?;
+        // This is only a wish, and some file systems ignore it.
+        let _ = fadvise(&file, 0, None, Advice::DontNeed);
         let (mut a, mut b) = (Vec::new(), Vec::new());
         loop {
             a.clear();
@@ -157,8 +181,12 @@ impl Target for Folder {
         }
     }
 
-    fn trash(&self, file: &Path) -> io::Result<()> {
+    fn trash(&self, file: &Path) -> io::Result<Trashed> {
         trash(&self.root.join(file), self.home.as_deref())
+    }
+
+    fn restore(&self, file: &Trashed) -> io::Result<()> {
+        restore(file)
     }
 
     fn delete(&self, file: &Path) -> io::Result<()> {
@@ -178,5 +206,38 @@ impl Target for Folder {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             result => result,
         }
+    }
+}
+
+/// Adds all folders around `file`.
+pub(crate) fn add_folders(folders: &mut BTreeSet<PathBuf>, file: &Path) {
+    folders.extend(file.ancestors().skip(1).map(Path::to_owned));
+}
+
+/// Waits until all changes to the names in these folders are on the disk.
+pub(crate) fn sync(target: &impl Target, folders: &BTreeSet<PathBuf>) -> io::Result<()> {
+    for folder in folders {
+        match target.sync(folder) {
+            // It couldn't even be created, or it's gone again.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            result => result?,
+        }
+    }
+    Ok(())
+}
+
+/// Deletes the folders around files that are gone, if nothing else is there.
+pub(crate) fn delete_empty_folders<'a>(
+    target: &impl Target,
+    gone: impl IntoIterator<Item = &'a PathBuf>,
+) {
+    let mut folders = BTreeSet::new();
+    for file in gone {
+        add_folders(&mut folders, file);
+    }
+    // The innermost ones come last. The first is the target itself.
+    for folder in folders.iter().skip(1).rev() {
+        // Most aren't empty, and an empty one does no harm.
+        let _ = target.delete_folder(folder);
     }
 }

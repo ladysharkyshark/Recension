@@ -18,6 +18,7 @@ use recension_core::text::{count, printable};
 use recension_index::{Content, Index, Record, Stamp};
 
 use crate::files::{Files, Item, ItemKind};
+use crate::target::WORK;
 
 /// How many files to read before saving them.
 const BATCH: usize = 500;
@@ -194,7 +195,8 @@ pub fn scan<F: Files>(
 
 /// Finds all files, folder by folder. Returns `None` if cancelled.
 ///
-/// This skips the trash, which some disks have in their top folder. An error means
+/// This skips our unfinished files, and the trash, which some disks have in their top
+/// folder. An error means
 /// that not even the first folder can be read.
 pub(crate) fn list<F: Files>(
     files: &F,
@@ -222,7 +224,8 @@ pub(crate) fn list<F: Files>(
         let first_subfolder = folders.len();
         for Item { name, kind } in items {
             // Called `.Trash` or something like `.Trash-1000`.
-            if name.as_encoded_bytes().starts_with(b".Trash") && kind == ItemKind::Folder {
+            let is_trash = name.as_encoded_bytes().starts_with(b".Trash");
+            if (is_trash || name == WORK) && kind == ItemKind::Folder {
                 continue;
             }
             let path = folder.join(name);

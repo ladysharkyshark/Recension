@@ -19,15 +19,14 @@ use recension_index::Stamp;
 use crate::config::Config;
 use crate::files::{Disk, Files};
 use crate::scan::{self, Options};
+use crate::target::Folder;
 use crate::{Engine, Running, real_path};
 
 pub mod encode;
 pub mod run;
-pub mod target;
 
 use encode::Encoders;
 use run::Run;
-use target::Folder;
 
 /// Why there's no plan. The copy is unchanged.
 #[derive(Debug, thiserror::Error)]

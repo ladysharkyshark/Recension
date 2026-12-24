@@ -17,12 +17,11 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::io::{self, Read};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::mem;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::{mem, thread};
+use std::sync::mpsc::{Receiver, Sender};
 
 use recension_core::lossy::{
     Action, Existing, Leftover, Made, Method, Origin, Picture, Plan, Settings,
@@ -31,14 +30,12 @@ use recension_core::tags::Tags;
 use recension_index::{Index, Stamp};
 
 use super::encode::{Encode, Encoded, Song, SongPicture};
-use super::target::{Content, Target, WORK};
 use crate::files::{Disk, Files};
+use crate::pool::{self, MEMORY, Outcome};
+use crate::target::{Content, Target, WORK, add_folders, delete_empty_folders, sync};
 
 /// How many files to put in place at once, at most.
 const BATCH: usize = 200;
-
-/// How many bytes to keep in memory for the encoders. There can be one more song.
-const MEMORY: usize = 1 << 30;
 
 /// Something happened during a run.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -328,20 +325,13 @@ impl<'a, T: Target, E: Encode, R: FnMut(Event)> State<'a, T, E, R> {
 
     fn make_files(&mut self, makes: Vec<Make>) -> Result<(), Error> {
         let encoder = self.run.encoder;
-        let cancel = self.cancel;
         let threads = self.run.threads.max(1);
-        let (job_sender, jobs) = mpsc::channel();
-        let jobs = Mutex::new(jobs);
-        thread::scope(|scope| {
-            // The threads end once these are gone, even if this one panics.
-            let (job_sender, (outcome_sender, outcomes)) = (job_sender, mpsc::channel());
-            for _ in 0..threads {
-                let outcome_sender = outcome_sender.clone();
-                let jobs = &jobs;
-                scope.spawn(move || work(encoder, jobs, &outcome_sender, cancel));
-            }
-            self.feed(makes, threads, &job_sender, &outcomes)
-        })
+        pool::run(
+            threads,
+            self.cancel,
+            |job| encode(encoder, job),
+            |jobs, outcomes| self.feed(makes, threads, jobs, outcomes),
+        )
     }
 
     /// Reads files for the encoders, and writes what they made.
@@ -350,7 +340,7 @@ impl<'a, T: Target, E: Encode, R: FnMut(Event)> State<'a, T, E, R> {
         makes: Vec<Make>,
         threads: usize,
         jobs: &Sender<(usize, Job<'a>)>,
-        outcomes: &Receiver<(usize, Outcome)>,
+        outcomes: &Receiver<(usize, Outcome<Encoded>)>,
     ) -> Result<(), Error> {
         let mut makes = makes.into_iter();
         let mut encoding: HashMap<usize, (Make, usize)> = HashMap::new();
@@ -402,7 +392,7 @@ impl<'a, T: Target, E: Encode, R: FnMut(Event)> State<'a, T, E, R> {
                 match outcome {
                     Outcome::Cancelled => {}
                     Outcome::Failed(error) => self.failed(make.output, error),
-                    Outcome::Encoded(encoded) => {
+                    Outcome::Done(encoded) => {
                         if let Some(error) = encoded.picture_error {
                             let problem = (make.output.clone(), error);
                             self.summary.without_picture.push(problem);
@@ -507,9 +497,9 @@ impl<'a, T: Target, E: Encode, R: FnMut(Event)> State<'a, T, E, R> {
             }
             done.push((ready.to, ready.made));
         }
-        self.sync(&folders)?;
+        sync(self.run.target, &folders)?;
         self.index.settle(&done, &gone)?;
-        self.delete_empty_folders(&gone);
+        delete_empty_folders(self.run.target, &gone);
         for (file, _) in pending {
             self.finished(file);
         }
@@ -543,7 +533,7 @@ impl<'a, T: Target, E: Encode, R: FnMut(Event)> State<'a, T, E, R> {
                 let target = self.run.target;
                 let result = self.unchanged(&file).and_then(|_| match reason {
                     None if is_safe => target.delete(&file),
-                    _ => target.trash(&file),
+                    _ => target.trash(&file).map(drop),
                 });
                 if let Err(error) = result {
                     self.failed(file, error.to_string());
@@ -557,41 +547,12 @@ impl<'a, T: Target, E: Encode, R: FnMut(Event)> State<'a, T, E, R> {
                 gone.push(file.clone());
                 self.finished(file);
             }
-            self.sync(&folders)?;
+            sync(self.run.target, &folders)?;
             self.index.settle(&[], &gone)?;
-            self.delete_empty_folders(&gone);
+            delete_empty_folders(self.run.target, &gone);
         }
         Ok(())
     }
-
-    fn sync(&self, folders: &BTreeSet<PathBuf>) -> io::Result<()> {
-        for folder in folders {
-            match self.run.target.sync(folder) {
-                // It couldn't even be created. That's among the failures.
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                result => result?,
-            }
-        }
-        Ok(())
-    }
-
-    /// Deletes the folders around files that are gone, if nothing else is there.
-    fn delete_empty_folders(&self, gone: &[PathBuf]) {
-        let mut folders = BTreeSet::new();
-        for file in gone {
-            add_folders(&mut folders, file);
-        }
-        // The innermost ones come last. The first is the copy itself.
-        for folder in folders.iter().skip(1).rev() {
-            // Most aren't empty, and an empty one does no harm.
-            let _ = self.run.target.delete_folder(folder);
-        }
-    }
-}
-
-/// Adds all folders around `file`.
-fn add_folders(folders: &mut BTreeSet<PathBuf>, file: &Path) {
-    folders.extend(file.ancestors().skip(1).map(Path::to_owned));
 }
 
 impl Job<'_> {
@@ -603,49 +564,12 @@ impl Job<'_> {
     }
 }
 
-/// What came out of a [`Job`].
-enum Outcome {
-    Encoded(Encoded),
-    Failed(String),
-    Cancelled,
-}
-
-/// What each encoding thread does.
-fn work<E: Encode>(
-    encoder: &E,
-    jobs: &Mutex<Receiver<(usize, Job<'_>)>>,
-    outcomes: &Sender<(usize, Outcome)>,
-    cancel: &AtomicBool,
-) {
-    loop {
-        let job = jobs.lock().unwrap_or_else(PoisonError::into_inner).recv();
-        let Ok((number, job)) = job else {
-            return;
-        };
-        let outcome = if cancel.load(Ordering::Relaxed) {
-            Outcome::Cancelled
-        } else {
-            encode(encoder, job)
-        };
-        if outcomes.send((number, outcome)).is_err() {
-            return;
-        }
-    }
-}
-
-fn encode<E: Encode>(encoder: &E, job: Job<'_>) -> Outcome {
-    // One strange file shouldn't stop everything. The encoder has no state that
-    // could be left half finished.
-    let result = catch_unwind(AssertUnwindSafe(|| match job {
+fn encode<E: Encode>(encoder: &E, job: Job<'_>) -> Result<Encoded, String> {
+    match job {
         Job::Song(song) => encoder.song(song),
         Job::Cover(content) => encoder.cover(&content).map(|content| Encoded {
             content,
             picture_error: None,
         }),
-    }));
-    match result {
-        Ok(Ok(encoded)) => Outcome::Encoded(encoded),
-        Ok(Err(error)) => Outcome::Failed(error),
-        Err(_) => Outcome::Failed("the encoder crashed".into()),
     }
 }
