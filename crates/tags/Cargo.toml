@@ -1,0 +1,19 @@
+[package]
+name = "recension-tags"
+version = "0.0.0"
+edition = "2024"
+description = "Reads the tags and technical details of audio files"
+repository = "https://github.com/ladysharkyshark/Recension"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+lofty = "0.26.0"
+recension-core = { path = "../core" }
+thiserror = "2.0.24"
+
+[dev-dependencies]
+proptest = "1.12.0"
+recension-testkit = { path = "../testkit" }
