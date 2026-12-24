@@ -229,6 +229,50 @@ impl Plan {
     }
 }
 
+/// Like `12 to encode, 3 to copy`. Without any actions, it's empty.
+impl fmt::Display for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = |is_counted: fn(&Action) -> bool| {
+            self.actions
+                .iter()
+                .filter(|action| is_counted(action))
+                .count()
+        };
+        let to_encode = count(
+            |action| matches!(action, Action::Make { origin, .. } if origin.method != Method::Copy),
+        );
+        let to_make = count(|action| matches!(action, Action::Make { .. }));
+        let to_delete = count(|action| matches!(action, Action::Delete(_)));
+        let counts = [
+            (to_encode, "to encode"),
+            (to_make - to_encode, "to copy"),
+            (
+                count(|action| matches!(action, Action::Move { .. })),
+                "to move",
+            ),
+            (to_delete, "to delete"),
+            (self.removals() - to_delete, "to trash"),
+        ];
+        let mut separator = "";
+        for (count, what) in counts {
+            if count > 0 {
+                write!(f, "{separator}{count} {what}")?;
+                separator = ", ";
+            }
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for Leftover {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Copied => "its original is gone",
+            Self::Unknown => "Recension didn't put it there",
+        })
+    }
+}
+
 impl fmt::Display for Note {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

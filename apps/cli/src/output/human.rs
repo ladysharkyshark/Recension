@@ -6,9 +6,11 @@ use std::path::Path;
 
 use recension_engine::config::Config;
 use recension_engine::core::library::{Album, Library, LibraryTrack, Matches};
+use recension_engine::core::lossy::{Action, Existing, Method, Plan};
 use recension_engine::core::problem::ProblemKind;
 use recension_engine::core::tags::{Entry, Key};
 use recension_engine::core::text::{count, duration, printable};
+use recension_engine::lossy::run;
 use recension_engine::scan::Summary;
 use unicode_width::UnicodeWidthStr;
 
@@ -138,8 +140,66 @@ pub fn settings(out: &mut impl Write, config: &Config) -> io::Result<()> {
         ["library", &path(&config.library)],
         ["first-page", config.first_page.name()],
         ["theme", config.theme.name()],
+        [
+            "lossy-copy",
+            &config.lossy_copy.as_deref().map_or("-".into(), path),
+        ],
+        ["lossy-bitrate", &config.lossy_bitrate.to_string()],
     ];
     table(out, settings.map(|row| row.map(str::to_owned)))
+}
+
+/// Prints what would change in the lossy copy. If not `everything`, this leaves out
+/// what happens to files from the library, because that's usually a long list.
+pub fn plan(out: &mut impl Write, plan: &Plan, everything: bool) -> io::Result<()> {
+    for (file, note) in &plan.notes {
+        writeln!(out, "{}: {}", path(file), printable(&note.to_string()))?;
+    }
+    for action in &plan.actions {
+        let (verb, file, details) = match action {
+            Action::Move { from, to, .. } => ("move", from, format!(" to {}", path(to))),
+            Action::Make { output, origin, .. } if origin.method == Method::Copy => {
+                ("copy", output, String::new())
+            }
+            Action::Make { output, .. } => ("encode", output, String::new()),
+            Action::Delete(file) => ("delete", file, String::new()),
+            Action::Trash(file, reason) => ("trash", file, format!(" ({reason})")),
+        };
+        let existing = match action {
+            Action::Move { to, existing, .. } if *existing == Existing::Trash => Some(to),
+            Action::Make {
+                output, existing, ..
+            } if *existing == Existing::Trash => Some(output),
+            _ => None,
+        };
+        if let Some(existing) = existing {
+            writeln!(out, "trash   {} (it's in the way)", path(existing))?;
+        }
+        if everything || matches!(action, Action::Delete(_) | Action::Trash(..)) {
+            writeln!(out, "{verb:<6}  {}{details}", path(file))?;
+        }
+    }
+    if plan.actions.is_empty() {
+        writeln!(out, "The lossy copy is up to date.")
+    } else {
+        writeln!(out, "The lossy copy: {plan}")
+    }
+}
+
+pub fn lossy_summary(out: &mut impl Write, summary: &run::Summary) -> io::Result<()> {
+    for (file, error) in &summary.without_picture {
+        writeln!(out, "{} has no cover: {}", path(file), printable(error))?;
+    }
+    for (file, reason) in &summary.trashed {
+        if reason.is_none() {
+            let file = path(file);
+            writeln!(out, "{file} went to the trash, because something failed")?;
+        }
+    }
+    for (file, error) in &summary.failures {
+        writeln!(out, "Couldn't update {}: {}", path(file), printable(error))?;
+    }
+    writeln!(out, "The lossy copy: {summary}")
 }
 
 fn unreadable(out: &mut impl Write, library: &Library, found: &Matches) -> io::Result<()> {

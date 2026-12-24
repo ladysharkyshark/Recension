@@ -238,7 +238,10 @@ fn changes_settings() {
     let library = home.path().join("my music");
     let expected = |page, theme| {
         let library = library.display();
-        format!("library     {library}\nfirst-page  {page}\ntheme       {theme}\n")
+        format!(
+            "library        {library}\nfirst-page     {page}\ntheme          {theme}\n\
+             lossy-copy     -\nlossy-bitrate  96\n"
+        )
     };
     assert_eq!(shown, expected("albums", "system"));
 
@@ -262,4 +265,104 @@ fn the_prompt_can_switch_libraries() {
     let (out, _) = home.type_in("s\nc library ~/other music\ns\nt\n");
     assert!(out.contains("1 file: 1 new, 0 changed, 5 gone"), "{out}");
     assert!(out.ends_with("\n1 track\n"), "{out}");
+}
+
+/// Music that can be encoded, and an empty folder for the copy.
+fn home_with_lossy_copy() -> Home {
+    let home = Home::empty();
+    let config = b"library = '~/music'\nlossy-copy = '~/phone'";
+    home.write(".config/recension/config.toml", config);
+    let song = Flac::default().sound(&[0; 2000]);
+    home.write("music/a/1.flac", &song.build());
+    home.write("music/a/1.lrc", b"[00:01.00]La");
+    fs::create_dir(home.path().join("phone")).unwrap();
+    home
+}
+
+#[test]
+fn syncs_after_asking() {
+    let home = home_with_lossy_copy();
+    let copy = home.path().join("phone/a/1.opus");
+    let plan = "2 files: 2 new, 0 changed, 0 gone\n\
+        encode  a/1.opus\n\
+        copy    a/1.lrc\n\
+        The lossy copy: 1 to encode, 1 to copy\n";
+    let mut lines: Vec<_> = plan.lines().collect();
+    lines[1..3].sort_unstable();
+    let dry_run = home.ask(&["sync", "--dry-run"]);
+    let mut dry_lines: Vec<_> = dry_run.lines().collect();
+    dry_lines[1..3].sort_unstable();
+    assert_eq!(dry_lines, lines);
+    assert!(!copy.exists());
+
+    // There's no one to say yes.
+    let mut command = home.command(&["sync"]);
+    let output = command.stdin(Stdio::null()).output().unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(!copy.exists());
+    let (_, errors) = home.type_in("y\nn\n");
+    assert_eq!(errors, "nothing changed\n");
+    assert!(!copy.exists());
+
+    let (out, errors) = home.type_in("y\ny\n");
+    assert!(out.contains("Continue? [y/N] "), "{out}");
+    assert!(
+        out.ends_with("The lossy copy: 1 encoded, 1 copied\n"),
+        "{out}"
+    );
+    assert_eq!(errors, "");
+    assert!(copy.exists());
+    let out = home.ask(&["sync", "--yes"]);
+    assert!(out.ends_with("\nThe lossy copy is up to date.\n"), "{out}");
+}
+
+#[test]
+fn a_sync_asks_twice_if_something_looks_wrong() {
+    let home = home_with_lossy_copy();
+    home.write("phone/holiday.jpg", b"beach");
+    let error = home.fail(&["sync", "--yes"]);
+    assert!(error.contains("without --yes"), "{error}");
+    let (out, _) = home.type_in("y\ny\nn\n");
+    assert!(
+        out.contains("trash   holiday.jpg (Recension didn't put it there)\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("This removes 1 of the 1 file in the lossy copy.\n"),
+        "{out}"
+    );
+    assert!(out.contains("Are you sure? [y/N] "), "{out}");
+    assert!(!home.path().join("phone/a").exists());
+    assert!(home.path().join("phone/holiday.jpg").exists());
+
+    let (out, _) = home.type_in("y\ny\ny\n");
+    assert!(
+        out.contains("1 encoded, 1 copied, 1 moved to the trash"),
+        "{out}"
+    );
+    let trash = home.path().join(".local/share/Trash/files/holiday.jpg");
+    assert_eq!(fs::read(trash).unwrap(), b"beach");
+}
+
+#[test]
+fn a_sync_says_what_failed() {
+    let home = home_with_lossy_copy();
+    let mut damaged = Flac::default().sound(&[0; 2000]).build();
+    damaged.truncate(damaged.len() - 100);
+    home.write("music/a/2.flac", &damaged);
+    let output = home.run(&["sync", "--yes"]);
+    assert!(!output.status.success());
+    let out = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        out.contains("Couldn't update a/2.opus: the file is damaged"),
+        "{out}"
+    );
+    assert!(out.ends_with("1 encoded, 1 copied, 1 failed\n"), "{out}");
+}
+
+#[test]
+fn a_sync_needs_a_folder() {
+    let home = Home::with_music();
+    let error = home.fail(&["sync"]);
+    assert!(error.contains("recension config lossy-copy"), "{error}");
 }
