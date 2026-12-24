@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::Path;
 
+use recension_engine::config::Config;
 use recension_engine::core::library::{Album, Library, LibraryTrack, Matches};
 use recension_engine::core::problem::ProblemKind;
 use recension_engine::core::tags::{Entry, Key};
@@ -130,6 +131,15 @@ pub fn problems(out: &mut impl Write, counts: &[(ProblemKind, usize)]) -> io::Re
         ]
     });
     table(out, rows)
+}
+
+pub fn settings(out: &mut impl Write, config: &Config) -> io::Result<()> {
+    let settings = [
+        ["library", &path(&config.library)],
+        ["first-page", config.first_page.name()],
+        ["theme", config.theme.name()],
+    ];
+    table(out, settings.map(|row| row.map(str::to_owned)))
 }
 
 fn unreadable(out: &mut impl Write, library: &Library, found: &Matches) -> io::Result<()> {

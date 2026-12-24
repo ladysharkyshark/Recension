@@ -67,6 +67,27 @@ pub struct Unreadable {
     pub error: String,
 }
 
+/// Where to find a picture of an album's cover.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CoverSource {
+    /// In this file.
+    File(PathBuf),
+    /// Inside this track.
+    Embedded(PathBuf),
+}
+
+/// Someone in the library, and what they're on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Artist {
+    /// The name as it's written first. Case and accents can differ elsewhere.
+    /// Missing for albums or tracks that don't name anyone.
+    pub name: Option<String>,
+    /// Albums, as positions in [`Library::albums`]. Never empty.
+    pub albums: Vec<usize>,
+    /// Tracks, as positions in [`Library::tracks`]. Never empty.
+    pub tracks: Vec<usize>,
+}
+
 /// What to look for.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Filter<'a> {
@@ -182,6 +203,86 @@ impl Library {
     #[must_use]
     pub fn unreadable(&self) -> &[Unreadable] {
         &self.unreadable
+    }
+
+    /// The artists of the albums, with everything on those albums.
+    ///
+    /// Artists are sorted by name, and what doesn't name one comes last.
+    #[must_use]
+    pub fn album_artists(&self) -> Vec<Artist> {
+        self.artists(|_, album| vec![album.artist.as_deref()])
+    }
+
+    /// The artists of the tracks, with only the tracks they're on.
+    ///
+    /// Guests count too, if the file has a tag with one name per value. Other
+    /// names stay whole, because `Simon & Garfunkel` isn't two artists. They're
+    /// sorted like [`album_artists`](Self::album_artists).
+    #[must_use]
+    pub fn track_artists(&self) -> Vec<Artist> {
+        self.artists(|track, _| {
+            let tags = &track.track.tags;
+            let mut names: Vec<_> = tags.all(Key::Artists).map(Some).collect();
+            if names.is_empty() {
+                names.push(tags.first(Key::Artist));
+            }
+            names
+        })
+    }
+
+    /// Groups tracks by the names that `names_of` finds for them.
+    fn artists<'a>(
+        &'a self,
+        names_of: impl Fn(&'a LibraryTrack, &'a Album) -> Vec<Option<&'a str>>,
+    ) -> Vec<Artist> {
+        let mut artists: HashMap<Option<String>, Artist> = HashMap::new();
+        // Tracks have no reliable sort name, but their artist's albums might.
+        let mut sort_names: HashMap<String, String> = HashMap::new();
+
+        for (position, track) in self.tracks.iter().enumerate() {
+            let album = &self.albums[track.album];
+            let sort_name = track.track.tags.first(Key::AlbumArtistSort);
+            if let (Some(name), Some(sort_name)) = (&album.artist, sort_name) {
+                sort_names
+                    .entry(fold(name))
+                    .or_insert_with(|| fold(sort_name));
+            }
+            for name in names_of(track, album) {
+                let artist = artists.entry(name.map(fold)).or_insert_with(|| Artist {
+                    name: name.map(str::to_owned),
+                    albums: Vec::new(),
+                    tracks: Vec::new(),
+                });
+                if artist.albums.last() != Some(&track.album) {
+                    artist.albums.push(track.album);
+                }
+                // The same name can be there twice.
+                if artist.tracks.last() != Some(&position) {
+                    artist.tracks.push(position);
+                }
+            }
+        }
+
+        let mut artists: Vec<_> = artists.into_iter().collect();
+        artists.sort_by_cached_key(|(name, _)| {
+            let sort_name = name
+                .as_ref()
+                .map(|name| sort_names.get(name).unwrap_or(name));
+            (MissingLast(sort_name.cloned()), name.clone())
+        });
+        artists.into_iter().map(|(_, artist)| artist).collect()
+    }
+
+    /// Where an album's cover could be, with the best place first. The others
+    /// are for when that one is damaged.
+    #[must_use]
+    pub fn cover_sources(&self, album: &Album) -> Vec<CoverSource> {
+        let has_picture = |track: &&LibraryTrack| track.track.audio.has_picture;
+        let embedded = self.tracks[album.tracks.clone()].iter().find(has_picture);
+        let files = album.covers.iter().cloned().map(CoverSource::File);
+        files
+            .chain(embedded.map(|track| CoverSource::Embedded(track.track.path.clone())))
+            .collect()
     }
 
     /// The problems of an album and its tracks as text, like `no cover, no
@@ -402,7 +503,13 @@ impl<T: Ord> PartialOrd for MissingLast<T> {
 
 fn search_text(track: &Track) -> String {
     let mut text = String::new();
-    for key in [Key::Title, Key::Artist, Key::Album, Key::AlbumArtist] {
+    for key in [
+        Key::Title,
+        Key::Artist,
+        Key::Artists,
+        Key::Album,
+        Key::AlbumArtist,
+    ] {
         for value in track.tags.all(key) {
             text.push_str(&fold(value));
             text.push('\n');

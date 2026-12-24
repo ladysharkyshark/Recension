@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, bail};
 use recension_engine::Engine;
+use recension_engine::config::{Config, Folders};
 use recension_engine::core::library::{Filter, Library};
 use recension_engine::core::problem::ProblemKind;
 use recension_engine::scan::{Event, Options, Summary};
@@ -19,18 +20,23 @@ const PATIENCE: Duration = Duration::from_millis(100);
 
 /// An engine, and the library as it was after the last scan.
 pub struct Session {
+    folders: Folders,
+    config: Config,
     engine: Engine,
     interrupt: Interrupt,
     library: Option<Library>,
 }
 
 impl Session {
-    pub const fn new(engine: Engine, interrupt: Interrupt) -> Self {
-        Self {
-            engine,
+    pub fn new(folders: Folders, interrupt: Interrupt) -> anyhow::Result<Self> {
+        let config = Config::load(&folders.config_file(), &folders)?;
+        Ok(Self {
+            engine: Engine::new(config.clone())?,
+            config,
+            folders,
             interrupt,
             library: None,
-        }
+        })
     }
 
     pub fn needs_first_scan(&self) -> anyhow::Result<bool> {
@@ -84,6 +90,15 @@ impl Session {
                         human::track(out, track)?;
                     }
                 }
+            }
+            Command::Config { change } => {
+                if let Some(change) = change {
+                    let file = self.folders.config_file();
+                    self.config = Config::change(&file, &self.folders, &change.into())?;
+                    self.engine = Engine::new(self.config.clone())?;
+                    self.library = None;
+                }
+                human::settings(out, &self.config)?;
             }
             Command::Problems { json } => {
                 let library = self.library()?;

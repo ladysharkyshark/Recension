@@ -4,6 +4,7 @@ use std::str::FromStr;
 
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, Subcommand};
+use recension_engine::config::{Change, FirstPage, Theme};
 use recension_engine::core::problem::ProblemKind;
 
 /// The commands that work both in the shell and at the prompt.
@@ -35,6 +36,44 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Show or change the settings
+    #[command(visible_alias = "c")]
+    Config {
+        #[command(subcommand)]
+        change: Option<ConfigChange>,
+    },
+}
+
+/// The settings that can be changed.
+#[derive(Debug, Subcommand)]
+pub enum ConfigChange {
+    /// Set the folder with your music
+    Library {
+        /// The full path. It can start with ~
+        // The prompt splits it at spaces.
+        #[arg(required = true, value_name = "FOLDER")]
+        folder: Vec<String>,
+    },
+    /// Set what the window starts with
+    FirstPage {
+        #[arg(value_parser = named(FirstPage::ALL, FirstPage::name))]
+        page: FirstPage,
+    },
+    /// Set the window's colours
+    Theme {
+        #[arg(value_parser = named(Theme::ALL, Theme::name))]
+        theme: Theme,
+    },
+}
+
+impl From<ConfigChange> for Change {
+    fn from(change: ConfigChange) -> Self {
+        match change {
+            ConfigChange::Library { folder } => Self::Library(folder.join(" ").into()),
+            ConfigChange::FirstPage { page } => Self::FirstPage(page),
+            ConfigChange::Theme { theme } => Self::Theme(theme),
+        }
+    }
 }
 
 /// What to list, and how.
@@ -43,7 +82,7 @@ pub struct Listing {
     /// Words to search for in titles, artists and albums
     query: Vec<String>,
     /// Only list what has this kind of problem
-    #[arg(long, short, value_name = "KIND", value_parser = problem_kind())]
+    #[arg(long, short, value_name = "KIND", value_parser = named(ProblemKind::ALL, ProblemKind::name))]
     pub problem: Option<ProblemKind>,
     /// Print JSON for scripts
     #[arg(long)]
@@ -56,11 +95,15 @@ impl Listing {
     }
 }
 
-fn problem_kind() -> impl TypedValueParser<Value = ProblemKind> {
-    PossibleValuesParser::new(ProblemKind::ALL.map(ProblemKind::name)).map(|name| {
-        ProblemKind::ALL
+/// Accepts one of `choices` by name.
+fn named<T: Copy + Send + Sync + 'static, const N: usize>(
+    choices: [T; N],
+    name: fn(T) -> &'static str,
+) -> impl TypedValueParser<Value = T> {
+    PossibleValuesParser::new(choices.map(name)).map(move |chosen| {
+        choices
             .into_iter()
-            .find(|kind| kind.name() == name)
+            .find(|&choice| name(choice) == chosen)
             .expect("the parser only allows these")
     })
 }
