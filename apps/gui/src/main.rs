@@ -3,7 +3,7 @@
 //! This only shows things and passes clicks on. The engine does everything else.
 #![forbid(unsafe_code)]
 
-use gpui_kit::component::{ActiveTheme, Theme, ThemeMode, v_flex};
+use gpui_kit::component::{ActiveTheme, Theme, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, Context, KeyBinding, SharedString, Window, WindowBounds, WindowOptions, actions,
@@ -14,6 +14,7 @@ use recension_engine::{Engine, Error};
 
 mod artists;
 mod covers;
+mod folder;
 mod info;
 mod list;
 mod main_window;
@@ -21,13 +22,16 @@ mod main_window;
 mod measure;
 mod problems;
 mod rows;
+mod settings;
 mod shelf;
 mod sidebar;
 #[cfg(test)]
 mod tests;
 mod to_fix;
+mod welcome;
 
 use main_window::MainWindow;
+use welcome::Welcome;
 
 actions!(
     recension,
@@ -42,29 +46,35 @@ actions!(
 );
 
 fn main() {
-    let engine = load_engine();
+    let folders = Folders::from_env();
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     app.run(move |cx| {
         init(cx);
         cx.on_window_closed(|cx, _| cx.quit()).detach();
-        match engine {
-            Ok(engine) => open(engine.config().theme, cx, |window, cx| {
+        let folders = match folders {
+            Ok(folders) => folders,
+            Err(error) => return show_failure(error, cx),
+        };
+        let config = Config::load(&folders.config_file(), &folders);
+        match config.map_err(Error::from).and_then(Engine::new) {
+            Ok(engine) => open(cx, |window, cx| {
                 cx.new(|cx| {
                     #[cfg(feature = "measure")]
                     measure::start(window, cx);
-                    MainWindow::new(engine, window, cx)
+                    MainWindow::new(engine, folders, window, cx)
                 })
             }),
-            Err(error) => open(config::Theme::System, cx, move |_, cx| {
-                cx.new(|_| Failure(error.to_string().into()))
+            Err(Error::Config(config::Error::NoLibrary(_))) => open(cx, |window, cx| {
+                cx.new(|cx| Welcome::new(folders, window, cx))
             }),
+            Err(error) => show_failure(error, cx),
         }
     });
 }
 
-fn load_engine() -> Result<Engine, Error> {
-    let folders = Folders::from_env()?;
-    Engine::new(Config::load(&folders.config_file(), &folders)?)
+fn show_failure(error: impl std::fmt::Display, cx: &mut App) {
+    let text = error.to_string().into();
+    open(cx, move |_, cx| cx.new(|_| Failure(text)));
 }
 
 fn init(cx: &mut App) {
@@ -78,7 +88,6 @@ fn init(cx: &mut App) {
 }
 
 fn open<V: Render>(
-    theme: config::Theme,
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> gpui_kit::Entity<V> + 'static,
 ) {
@@ -93,22 +102,20 @@ fn open<V: Render>(
         }),
         ..Default::default()
     };
-    gpui_kit::open_window(options, cx, move |window, cx| {
-        match theme {
-            config::Theme::Light => Theme::change(ThemeMode::Light, Some(window), cx),
-            config::Theme::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
-            config::Theme::System => {
-                Theme::sync_system_appearance(Some(window), cx);
-                window
-                    .observe_window_appearance(|window, cx| {
-                        Theme::sync_system_appearance(Some(window), cx);
-                    })
-                    .detach();
-            }
-        }
+    gpui_kit::open_window(options, cx, |window, cx| {
+        Theme::sync_system_appearance(Some(window), cx);
         build(window, cx)
     })
     .detach_and_log_err(cx);
+}
+
+/// Starts with a capital letter. The engine's texts are for the middle of a
+/// sentence.
+fn sentence(text: &str) -> String {
+    let mut letters = text.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
 }
 
 /// All there is to see if the settings are unusable.
