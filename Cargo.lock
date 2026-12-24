@@ -6309,12 +6309,14 @@ name = "recension-engine"
 version = "0.0.0"
 dependencies = [
  "image",
+ "jiff 1.1.1",
  "proptest",
  "recension-codec",
  "recension-core",
  "recension-index",
  "recension-tags",
  "recension-testkit",
+ "rustix",
  "serde",
  "tempfile",
  "thiserror 2.0.24",

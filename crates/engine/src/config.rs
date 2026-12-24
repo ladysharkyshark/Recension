@@ -196,6 +196,13 @@ impl Folders {
         })
     }
 
+    /// Where programs keep the user's files, usually `~/.local/share`. The trash is
+    /// in there.
+    #[must_use]
+    pub fn data(&self) -> &Path {
+        &self.data
+    }
+
     /// Where the settings are, unless the user says otherwise.
     #[must_use]
     pub fn config_file(&self) -> PathBuf {

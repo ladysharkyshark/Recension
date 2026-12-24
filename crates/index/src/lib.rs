@@ -1,8 +1,8 @@
 //! Remembers what is in a music library, so that it doesn't have to be read
 //! again every time.
 //!
-//! The index only records what was on disk. Deleting it costs a new scan and
-//! nothing else.
+//! The index only records what was on disk, and what we put into the lossy copy.
+//! Deleting it costs a new scan and a new copy, but nothing else.
 #![forbid(unsafe_code)]
 
 use std::collections::HashMap;
@@ -13,6 +13,7 @@ use std::time::Duration;
 
 pub use recension_core::file::Stamp;
 use recension_core::library::Unreadable;
+use recension_core::lossy::{Fingerprint, Made, Method, Origin};
 use recension_core::tags::{Entry, Tags};
 use recension_core::track::{Audio, Codec, Track};
 use rusqlite::{
@@ -25,7 +26,7 @@ const READER: i64 = 1;
 
 /// Each entry takes the database one version further. Once released, never change
 /// one. Add another instead.
-const MIGRATIONS: [&str; 1] = [include_str!("schema.sql")];
+const MIGRATIONS: [&str; 2] = [include_str!("schema.sql"), include_str!("made.sql")];
 
 /// Why the index can't be used.
 #[derive(Debug, thiserror::Error)]
@@ -124,15 +125,11 @@ impl Index {
             .prepare("SELECT path, size, modified, changed, reader FROM file")?;
         let stamps = query.query_map([], |row| {
             let stamp = if row.get::<_, i64>("reader")? == READER {
-                Stamp {
-                    size: row.get("size")?,
-                    modified: row.get("modified")?,
-                    changed: row.get("changed")?,
-                }
+                stamp(row)?
             } else {
                 Stamp::UNKNOWN
             };
-            Ok((path(row)?, stamp))
+            Ok((path(row, "path")?, stamp))
         })?;
         Ok(stamps.collect::<Result<_, _>>()?)
     }
@@ -183,7 +180,7 @@ impl Index {
         let mut rows = query.query([])?;
         while let Some(row) = rows.next()? {
             let id: i64 = row.get("id")?;
-            let path = path(row)?;
+            let path = path(row, "path")?;
             if let Some(error) = row.get("error")? {
                 everything.unreadable.push(Unreadable { path, error });
             } else if let Some(codec) = row.get::<_, Option<String>>("codec")? {
@@ -214,6 +211,83 @@ impl Index {
             .db
             .query_row("SELECT 1 FROM file LIMIT 1", [], |_| Ok(()));
         Ok(first.optional()?.is_none())
+    }
+
+    /// What we put into the lossy copy, by its path in there.
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails, or the index is damaged.
+    pub fn made(&self) -> Result<HashMap<PathBuf, Made>, Error> {
+        self.load_made(false)
+    }
+
+    /// What we were about to put into the copy when we were interrupted. It may
+    /// or may not be there.
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails, or the index is damaged.
+    pub fn pending(&self) -> Result<HashMap<PathBuf, Made>, Error> {
+        self.load_made(true)
+    }
+
+    fn load_made(&self, is_pending: bool) -> Result<HashMap<PathBuf, Made>, Error> {
+        let mut query = self.db.prepare("SELECT * FROM made WHERE is_pending = ?")?;
+        let mut rows = query.query([is_pending])?;
+        let mut everything = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let method: String = row.get("method")?;
+            let method = METHODS
+                .into_iter()
+                .find(|&known| method_name(known) == method)
+                .ok_or(Error::Damaged("unknown method"))?;
+            let made = Made {
+                origin: Origin {
+                    source: path(row, "source")?,
+                    method,
+                    version: Fingerprint(row.get("version")?),
+                    identity: Fingerprint(row.get("identity")?),
+                },
+                stamp: stamp(row)?,
+            };
+            everything.insert(path(row, "output")?, made);
+        }
+        Ok(everything)
+    }
+
+    /// Remembers that these files are about to be put into the copy. Afterwards,
+    /// call [`settle`](Self::settle).
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails. Then nothing has changed.
+    pub fn announce(&mut self, files: &[(PathBuf, Made)]) -> Result<(), Error> {
+        let changes = self.db.transaction()?;
+        for (output, made) in files {
+            save_made(&changes, output, made, true)?;
+        }
+        Ok(changes.commit()?)
+    }
+
+    /// Remembers what is really in the copy now, and that some files are gone.
+    /// Nothing is pending anymore.
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails. Then nothing has changed.
+    pub fn settle(&mut self, done: &[(PathBuf, Made)], gone: &[PathBuf]) -> Result<(), Error> {
+        let changes = self.db.transaction()?;
+        changes.execute("DELETE FROM made WHERE is_pending", [])?;
+        for output in gone {
+            changes
+                .prepare_cached("DELETE FROM made WHERE output = ?")?
+                .execute([output.as_os_str().as_bytes()])?;
+        }
+        for (output, made) in done {
+            save_made(&changes, output, made, false)?;
+        }
+        Ok(changes.commit()?)
     }
 }
 
@@ -295,9 +369,41 @@ fn save(db: &Transaction<'_>, record: &Record) -> Result<(), Error> {
     Ok(())
 }
 
-fn path(row: &Row<'_>) -> rusqlite::Result<PathBuf> {
-    let path = row.get_ref("path")?.as_blob()?;
+fn save_made(
+    db: &Transaction<'_>,
+    output: &Path,
+    made: &Made,
+    is_pending: bool,
+) -> Result<(), Error> {
+    db.prepare_cached(
+        "INSERT OR REPLACE INTO made VALUES (:output, :is_pending, :source, :method,
+             :version, :identity, :size, :modified, :changed)",
+    )?
+    .execute(named_params! {
+        ":output": output.as_os_str().as_bytes(),
+        ":is_pending": is_pending,
+        ":source": made.origin.source.as_os_str().as_bytes(),
+        ":method": method_name(made.origin.method),
+        ":version": made.origin.version.0,
+        ":identity": made.origin.identity.0,
+        ":size": made.stamp.size,
+        ":modified": made.stamp.modified,
+        ":changed": made.stamp.changed,
+    })?;
+    Ok(())
+}
+
+fn path(row: &Row<'_>, column: &str) -> rusqlite::Result<PathBuf> {
+    let path = row.get_ref(column)?.as_blob()?;
     Ok(PathBuf::from(OsStr::from_bytes(path)))
+}
+
+fn stamp(row: &Row<'_>) -> rusqlite::Result<Stamp> {
+    Ok(Stamp {
+        size: row.get("size")?,
+        modified: row.get("modified")?,
+        changed: row.get("changed")?,
+    })
 }
 
 /// Which file a tag belongs to, and the tag.
@@ -361,6 +467,17 @@ const fn codec_name(codec: Codec) -> &'static str {
         Codec::Vorbis => "vorbis",
         Codec::Speex => "speex",
         Codec::Musepack => "musepack",
+    }
+}
+
+const METHODS: [Method; 3] = [Method::Opus, Method::Avif, Method::Copy];
+
+/// The name in the database. Never change one, or the whole copy is made again.
+const fn method_name(method: Method) -> &'static str {
+    match method {
+        Method::Opus => "opus",
+        Method::Avif => "avif",
+        Method::Copy => "copy",
     }
 }
 
