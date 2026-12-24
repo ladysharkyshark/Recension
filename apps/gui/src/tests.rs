@@ -592,6 +592,145 @@ fn changes_the_music_folder(cx: &mut TestAppContext) {
     assert_eq!(tester.shelf(), ["Drukqs"]);
 }
 
+/// A window with a folder for the lossy copy, on its page.
+fn open_lossy<'a>(setup: &Setup, cx: &'a mut TestAppContext) -> Tester<'a> {
+    let copy = setup.folder.path().join("copy");
+    fs::create_dir_all(&copy).unwrap();
+    let mut tester = Tester::open(setup, cx);
+    tester.click("lossy-copy");
+    tester.click("choose-lossy-folder");
+    tester
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec![copy]));
+    tester.cx.run_until_parked();
+    tester
+}
+
+fn lossy_lines(tester: &mut Tester) -> Vec<String> {
+    tester.with(|window, _| {
+        let lines = (0..100_usize).map_while(|index| window.try_find(("lossy-line", index)));
+        let labels = lines.map(|line| line.label().unwrap_or_default().trim().to_owned());
+        labels.collect()
+    })
+}
+
+#[gpui_kit::test]
+fn updates_the_lossy_copy(cx: &mut TestAppContext) {
+    let setup = setup();
+    let music = setup.folder.path().join("music");
+    let hunter = [
+        "ARTIST=Björk",
+        "ALBUM=Homogenic",
+        "TITLE=Hunter",
+        "TRACKNUMBER=1",
+        "MUSICBRAINZ_TRACKID=recording",
+        "MUSICBRAINZ_ALBUMID=Homogenic",
+    ];
+    let hunter = Flac::default().comments(hunter).sound(&[0; 4096]).build();
+    write(&music.join("Homogenic/1.flac"), &hunter);
+    let copy = setup.folder.path().join("copy");
+    write(&copy.join("holiday.txt"), b"mine");
+    let mut tester = open_lossy(&setup, cx);
+    let config = Config::load(&setup.folders.config_file(), &setup.folders).unwrap();
+    assert_eq!(config.lossy_copy.as_deref(), Some(copy.as_path()));
+
+    tester.click("plan-lossy");
+    tester.wait_for_scan();
+    let lines = lossy_lines(&mut tester);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("Trash holiday.txt")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&"Encode Homogenic/1.opus".to_owned()),
+        "{lines:?}"
+    );
+    // So far it's only a plan.
+    assert_eq!(fs::read_dir(&copy).unwrap().count(), 1);
+    // It has scanned the library on the way.
+    tester.go_to("Albums");
+    assert_eq!(tester.rows(), [HOMOGENIC, DUMMY]);
+    tester.click("lossy-copy");
+
+    tester.click("drop-lossy");
+    assert!(!tester.has("run-lossy"));
+    assert!(copy.join("holiday.txt").exists());
+
+    tester.click("plan-lossy");
+    tester.wait_for_scan();
+    tester.click("run-lossy");
+    if tester.has("run-lossy") {
+        // The only file there goes away, which looks wrong enough to ask again.
+        assert!(copy.join("holiday.txt").exists());
+        tester.click("run-lossy");
+    }
+    tester.wait_for_scan();
+    let status = tester.label("lossy-status");
+    assert!(status.contains("1 encoded"), "{status}");
+    assert!(copy.join("Homogenic/1.opus").exists());
+    assert!(!copy.join("holiday.txt").exists());
+    // This is the trash of this test, not of whoever runs it.
+    let trashed = setup.folders.data().join("Trash/files/holiday.txt");
+    assert_eq!(fs::read(trashed).unwrap(), b"mine");
+    let lines = lossy_lines(&mut tester);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("Trashed holiday.txt")),
+        "{lines:?}"
+    );
+
+    // The other songs in this test have no sound in them.
+    let failed = |line: &String| line.starts_with("Failed Homogenic/2.");
+    assert!(lines.iter().any(failed), "{lines:?}");
+
+    // What failed is still to do, but the rest isn't.
+    tester.click("plan-lossy");
+    tester.wait_for_scan();
+    let lines = lossy_lines(&mut tester);
+    let has = |line: &str| lines.iter().any(|other| other == line);
+    assert!(has("Encode Homogenic/2.opus"), "{lines:?}");
+    assert!(!has("Encode Homogenic/1.opus"), "{lines:?}");
+}
+
+#[gpui_kit::test]
+fn asks_again_before_removing_a_lot(cx: &mut TestAppContext) {
+    let setup = setup();
+    let music = setup.folder.path().join("music");
+    let copy = setup.folder.path().join("copy");
+    for index in 0..20 {
+        write(&music.join(format!("Old/{index}.mp3")), b"nonsense");
+        write(&copy.join(format!("{index}.txt")), b"mine");
+    }
+    let mut tester = open_lossy(&setup, cx);
+    tester.click("plan-lossy");
+    tester.wait_for_scan();
+    assert!(tester.with(|window, _| window.try_find(("lossy-details", 0_usize)).is_some()));
+    tester.click("run-lossy");
+    assert!(tester.cx.read(|cx| tester.view.read(cx).is_idle()));
+    assert!(copy.join("0.txt").exists());
+    tester.click("run-lossy");
+    tester.wait_for_scan();
+    assert!(!copy.join("0.txt").exists());
+}
+
+#[gpui_kit::test]
+fn a_new_bitrate_drops_the_plan(cx: &mut TestAppContext) {
+    let setup = setup();
+    let mut tester = open_lossy(&setup, cx);
+    tester.click("plan-lossy");
+    tester.wait_for_scan();
+    assert!(tester.has("run-lossy"));
+    tester.click("settings");
+    tester.click("kbit-128");
+    tester.click("lossy-copy");
+    assert!(!tester.has("run-lossy"));
+    let config = Config::load(&setup.folders.config_file(), &setup.folders).unwrap();
+    assert_eq!(config.lossy_bitrate, 128);
+}
+
 /// Without settings, the window asks for the folder first.
 #[gpui_kit::test]
 fn asks_for_the_music_folder(cx: &mut TestAppContext) {

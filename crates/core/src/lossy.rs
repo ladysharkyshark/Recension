@@ -206,18 +206,53 @@ impl Method {
     }
 }
 
+impl Action {
+    /// A word for it, the file in the copy, and what else there is to say.
+    #[must_use]
+    pub fn describe(&self) -> (&'static str, &Path, String) {
+        match self {
+            Self::Move { from, to, .. } => ("move", from, format!("to {}", to.display())),
+            Self::Make { output, origin, .. } if origin.method == Method::Copy => {
+                ("copy", output, String::new())
+            }
+            Self::Make { output, .. } => ("encode", output, String::new()),
+            Self::Delete(file) => ("delete", file, String::new()),
+            Self::Trash(file, reason) => ("trash", file, reason.to_string()),
+        }
+    }
+
+    /// The file that's in the way and goes to the trash first, if there is one.
+    #[must_use]
+    pub fn trashes_existing(&self) -> Option<&Path> {
+        match self {
+            Self::Make {
+                output: file,
+                existing: Existing::Trash,
+                ..
+            }
+            | Self::Move {
+                to: file,
+                existing: Existing::Trash,
+                ..
+            } => Some(file),
+            _ => None,
+        }
+    }
+
+    /// Whether all this does is get rid of a file.
+    #[must_use]
+    pub const fn is_removal(&self) -> bool {
+        matches!(self, Self::Delete(_) | Self::Trash(..))
+    }
+}
+
 impl Plan {
     /// How many files would disappear from where they are now.
     #[must_use]
     pub fn removals(&self) -> usize {
         self.actions
             .iter()
-            .filter(|action| match action {
-                Action::Delete(_) | Action::Trash(..) => true,
-                Action::Make { existing, .. } | Action::Move { existing, .. } => {
-                    *existing == Existing::Trash
-                }
-            })
+            .filter(|action| action.is_removal() || action.trashes_existing().is_some())
             .count()
     }
 

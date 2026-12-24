@@ -21,7 +21,7 @@ pub struct Welcome {
 
 impl Welcome {
     pub fn new(folders: Folders, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let folder = cx.new(|cx| FolderField::new("~/Music".to_owned(), window, cx));
+        let folder = cx.new(|cx| FolderField::new("folder", "~/Music".to_owned(), window, cx));
         let subscription = cx.subscribe_in(&folder, window, |this, _, event, window, cx| {
             // After picking one, it's better to look at it once more.
             if matches!(event, Chosen::Typed(_)) {
