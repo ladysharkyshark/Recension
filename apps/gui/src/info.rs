@@ -138,6 +138,14 @@ impl MainWindow {
                     "MusicBrainz ID".to_owned(),
                     printable(album.musicbrainz_id.as_deref().unwrap_or_default()),
                 ),
+                (
+                    "Release to use".to_owned(),
+                    self.releases
+                        .picks
+                        .get(&position)
+                        .and_then(|pick| pick.release.as_ref())
+                        .map_or_else(String::new, |release| printable(&release.details())),
+                ),
                 ("To fix".to_owned(), self.library.describe_problems(album)),
             ])),
         };
@@ -163,6 +171,26 @@ impl MainWindow {
                     .text_sm()
                     .text_color(quiet())
                     .child(details.join(", ")),
+            )
+            .child(
+                div()
+                    .id("change-release")
+                    .test_support()
+                    .aria_label("Change the release")
+                    .mt_3()
+                    .px_3()
+                    .py_1()
+                    .self_start()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(white().opacity(0.4))
+                    .text_sm()
+                    .cursor_pointer()
+                    .hover(|button| button.bg(line()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.change_release(position, window, cx);
+                    }))
+                    .child("Change the release"),
             )
             .child(self.render_tabs(&[Tab::Tracks, Tab::Tags, Tab::Files], self.tab, cx))
             .child(div().flex_1().min_h_0().child(content))

@@ -6351,7 +6351,6 @@ dependencies = [
  "anyhow",
  "clap",
  "recension-engine",
- "recension-musicbrainz",
  "recension-testkit",
  "rustyline",
  "serde_json",
@@ -6473,6 +6472,8 @@ version = "0.0.0"
 dependencies = [
  "image",
  "md-5",
+ "recension-musicbrainz",
+ "serde_json",
 ]
 
 [[package]]

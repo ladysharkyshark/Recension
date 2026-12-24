@@ -128,7 +128,7 @@ impl Lossy {
 }
 
 /// Keeps the newest event.
-fn is_running<E, T>(running: &Running<E, T>, newest: &mut Option<E>) -> bool {
+pub fn is_running<E, T>(running: &Running<E, T>, newest: &mut Option<E>) -> bool {
     loop {
         match running.events().try_recv() {
             Ok(event) => *newest = Some(event),
@@ -193,7 +193,7 @@ fn summary_lines(summary: &run::Summary) -> Vec<Line> {
 
 impl MainWindow {
     fn plan_lossy(&mut self, cx: &mut Context<Self>) {
-        if self.scan.is_some() || self.lossy.is_busy() {
+        if self.is_busy() {
             return;
         }
         // An older plan would keep the copy locked.
@@ -362,7 +362,7 @@ impl MainWindow {
         let plan = |label: &'static str| {
             Button::new("plan-lossy")
                 .label(label)
-                .disabled(self.scan.is_some())
+                .disabled(self.is_busy())
                 .on_click(cx.listener(|this, _, _, cx| this.plan_lossy(cx)))
         };
         match &self.lossy.step {

@@ -43,6 +43,9 @@ recension match ~/Downloads/new  # any folder with music
 recension release a12 https://musicbrainz.org/release/…
 ```
 
+In the window, "MusicBrainz IDs" lists the albums without one. "Change the release" on an
+album compares its editions, and shows which tags would change.
+
 It remembers the releases, but doesn't write them into the files yet. For this it sends
 titles, artists, barcodes, track lengths and release IDs to MusicBrainz.
 

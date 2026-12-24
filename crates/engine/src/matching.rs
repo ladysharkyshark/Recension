@@ -252,6 +252,53 @@ impl Engine {
         })
     }
 
+    /// Remembers that an album is this release, which some search has found. Unlike
+    /// [`choose_release`](Self::choose_release), this doesn't ask MusicBrainz.
+    ///
+    /// # Errors
+    ///
+    /// If the index can't be written.
+    ///
+    /// # Panics
+    ///
+    /// If `album` isn't a position in [`Library::albums`].
+    pub fn keep_release(
+        &self,
+        library: &Library,
+        album: usize,
+        release: Release,
+    ) -> Result<(), crate::Error> {
+        keep_release(
+            &self.open_index()?,
+            Known::new(library, album),
+            release,
+            &self.preferences(),
+        )
+    }
+
+    /// Looks for an album by hand, and remembers nothing.
+    ///
+    /// `text` can be a [`Link`], or words to search for. The best release comes
+    /// first, or the one behind the link.
+    ///
+    /// # Panics
+    ///
+    /// If `album` isn't a position in [`Library::albums`].
+    #[must_use = "dropping this cancels it"]
+    pub fn look_up(
+        &self,
+        library: &Library,
+        album: usize,
+        text: String,
+    ) -> Running<Event, Matched> {
+        let engine = self.clone();
+        let album = Known::new(library, album);
+        Running::start(move |_, cancel| {
+            let client = engine.client(cancel, false)?;
+            Ok(look_up(&client, album, &text, &engine.preferences())?)
+        })
+    }
+
     /// Forgets what someone chose for an album, or what we picked.
     ///
     /// # Errors
@@ -483,6 +530,64 @@ fn choose_release<T: BlockingTransport + 'static>(
     };
     save(index, &matched, &album.key)?;
     Ok(matched)
+}
+
+fn keep_release(
+    index: &Index,
+    album: Known,
+    release: Release,
+    preferences: &Preferences,
+) -> Result<(), crate::Error> {
+    let files = Files {
+        release: Some(release.id.clone()),
+        ..album.files
+    };
+    let matched = Matched {
+        album: Some(album.position),
+        folder: album.key.folder.clone(),
+        matches: pick(&files, vec![release], preferences),
+        files,
+        is_chosen: true,
+    };
+    Ok(save(index, &matched, &album.key)?)
+}
+
+fn look_up<T: BlockingTransport + 'static>(
+    client: &Client<'_, T>,
+    album: Known,
+    text: &str,
+    preferences: &Preferences,
+) -> Result<Matched, Error> {
+    let files = Files {
+        release: None,
+        ..album.files.clone()
+    };
+    let matches = match Link::parse(text) {
+        Some(Link::Release(id)) => {
+            with_release(client, &files, id, preferences)?.ok_or(Error::NoSuchRelease)?
+        }
+        link => {
+            let groups = match link {
+                Some(Link::Group(id)) => vec![id],
+                _ => {
+                    let found = client.search(&Query::Text(text.to_owned()))?;
+                    groups(found, files.songs.len())
+                }
+            };
+            let mut releases = Vec::new();
+            for group in groups.into_iter().take(GROUPS) {
+                releases.extend(client.editions(group)?);
+            }
+            pick(&files, releases, preferences)
+        }
+    };
+    Ok(Matched {
+        album: Some(album.position),
+        folder: album.key.folder,
+        files: album.files,
+        matches,
+        is_chosen: false,
+    })
 }
 
 /// Compares the files with this release and the other editions of its album.

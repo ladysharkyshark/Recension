@@ -41,6 +41,12 @@ impl MainWindow {
         }
     }
 
+    pub fn go_to_next_in_queue(&mut self, cx: &mut Context<Self>) {
+        if let Some(row) = self.queue_row() {
+            self.go_to_queue_row(row + 1, cx);
+        }
+    }
+
     pub fn render_to_fix(
         &self,
         kind: ProblemKind,
@@ -106,9 +112,7 @@ impl MainWindow {
                     .label("Next")
                     .outline()
                     .disabled(row + 1 == self.queue.len())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.go_to_queue_row(row + 1, cx);
-                    })),
+                    .on_click(cx.listener(|this, _, _, cx| this.go_to_next_in_queue(cx))),
             )
             .child(div().flex_1())
             .child(
@@ -148,6 +152,12 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
+        let label = match self.queue[row] {
+            Selected::Album(position) if self.page == Page::ToFix(ProblemKind::MusicBrainz) => {
+                self.render_pick_label(position, cx)
+            }
+            _ => None,
+        };
         let (picture, title, below) = match self.queue[row] {
             Selected::Unreadable(position) => {
                 let file = &self.library.unreadable()[position].path;
@@ -184,6 +194,7 @@ impl MainWindow {
                             .child(below),
                     ),
             )
+            .children(label)
     }
 
     fn render_album_to_fix(
@@ -275,6 +286,9 @@ impl MainWindow {
                             ),
                     ),
             )
+            .when(kind == ProblemKind::MusicBrainz, |page| {
+                page.child(self.render_pick(position, cx))
+            })
             .when(!of_album.is_empty(), |page| {
                 page.child(field("Album", describe(&of_album), cx))
             })

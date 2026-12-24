@@ -23,9 +23,9 @@ const BITRATES: [(u16, &str, &str); 5] = [
 ];
 
 impl MainWindow {
-    /// Whether something is using the folders.
-    const fn is_busy(&self) -> bool {
-        self.scan.is_some() || self.lossy.is_busy()
+    /// Whether something is using the folders or changing the index.
+    pub const fn is_busy(&self) -> bool {
+        self.scan.is_some() || self.lossy.is_busy() || self.releases.finding.is_some()
     }
 
     pub fn change_setting(&mut self, change: &Change, window: &mut Window, cx: &mut Context<Self>) {
@@ -110,6 +110,13 @@ impl MainWindow {
                 "Music folder",
                 "Scanned for albums and tracks",
                 div().w(px(380.)).child(self.folder.clone()),
+                cx,
+            ))
+            .child(section("MusicBrainz"))
+            .child(setting(
+                "Preferred countries",
+                "Two-letter codes. XW is worldwide. They decide if several releases fit equally well",
+                div().w(px(160.)).child(self.render_countries()),
                 cx,
             ))
             .child(section("Lossy copy"))

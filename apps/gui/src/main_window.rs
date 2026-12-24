@@ -1,5 +1,6 @@
 //! The one window there is.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::Duration;
@@ -16,14 +17,15 @@ use gpui_kit::component::{
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Decorations, Entity, Pixels, SharedString, Subscription, TestSupportExt,
-    Window, div, px,
+    AnyElement, Context, Decorations, Div, Entity, Pixels, SharedString, Subscription,
+    TestSupportExt, Window, div, px,
 };
 use recension_engine::config::{Change, FirstPage, Folders};
 use recension_engine::core::library::{AlbumOrder, Filter, Library};
 use recension_engine::core::problem::ProblemKind;
 use recension_engine::core::text::{count, printable};
 use recension_engine::covers::Covers;
+use recension_engine::matching::{self, Pick};
 use recension_engine::scan::{Event, Options};
 use recension_engine::{Engine, Error, RunningScan};
 
@@ -34,6 +36,7 @@ use crate::info::{self, Selected, Tab};
 use crate::list::List;
 use crate::lossy::Lossy;
 use crate::part::Part;
+use crate::release::{Finding, Releases};
 use crate::rows::{Kind, Rows};
 use crate::settings::apply_theme;
 use crate::shelf::Shelf;
@@ -80,6 +83,7 @@ pub struct MainWindow {
     is_first_load: bool,
     pub scan: Option<CurrentScan>,
     pub lossy: Lossy,
+    pub releases: Releases,
     message: Option<Message>,
     sidebar: Entity<Part>,
     toolbar: Entity<Part>,
@@ -148,6 +152,7 @@ impl MainWindow {
                 }
             }),
         ];
+        let releases = Releases::new(&engine.config().countries, window, cx);
         let mut this = Self {
             engine,
             folders,
@@ -172,6 +177,7 @@ impl MainWindow {
             is_first_load: true,
             scan: None,
             lossy: Lossy::default(),
+            releases,
             message: None,
             sidebar: Part::new(|this, _, cx| this.render_sidebar(cx).into_any_element(), cx),
             toolbar: Part::new(|this, _, cx| this.render_toolbar(cx).into_any_element(), cx),
@@ -200,13 +206,16 @@ impl MainWindow {
 
     /// Goes to another page.
     pub fn show(&mut self, page: Page, cx: &mut Context<Self>) {
+        if page != Page::Release {
+            self.releases.leave();
+        }
         self.page = page;
         let to_remember = match page {
             Page::Artists => Some(FirstPage::Artists),
             Page::Albums => Some(FirstPage::Albums),
             Page::Tracks => Some(FirstPage::Tracks),
             Page::ToFix(_) => Some(FirstPage::ToFix),
-            Page::LossyCopy | Page::Settings => None,
+            Page::Release | Page::LossyCopy | Page::Settings => None,
         };
         if let Some(page) = to_remember {
             // If this fails, it only starts with another page next time.
@@ -270,7 +279,7 @@ impl MainWindow {
                 self.fill_table(Kind::Album, found.albums, cx);
             }
             Page::Tracks => self.fill_table(Kind::Track, found.tracks, cx),
-            Page::LossyCopy | Page::Settings => {}
+            Page::Release | Page::LossyCopy | Page::Settings => {}
             Page::ToFix(ProblemKind::Unreadable) => {
                 let files = found.unreadable.into_iter();
                 self.queue = files.map(Selected::Unreadable).collect();
@@ -346,7 +355,8 @@ impl MainWindow {
         let library = cx.background_spawn(async move {
             let library = engine.library()?;
             let covers = engine.covers(&library)?;
-            Ok((library, covers))
+            let picks = engine.picks(&library)?;
+            Ok((library, covers, picks))
         });
         cx.spawn(async move |this, cx| {
             let library = library.await;
@@ -357,13 +367,25 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn on_loaded(&mut self, loaded: Result<(Library, Covers), Error>, cx: &mut Context<Self>) {
+    fn on_loaded(&mut self, loaded: Result<FromIndex, Error>, cx: &mut Context<Self>) {
         self.is_loading = false;
         match loaded {
-            Ok((library, covers)) => {
+            Ok((library, covers, picks)) => {
                 self.selected = self
                     .selected
                     .and_then(|selected| find_again(selected, &self.library, &library));
+                let album = self.releases.album.and_then(|album| {
+                    match find_again(Selected::Album(album), &self.library, &library)? {
+                        Selected::Album(album) => Some(album),
+                        _ => None,
+                    }
+                });
+                self.releases.album = album;
+                self.releases.picks = picks;
+                if self.page == Page::Release && album.is_none() {
+                    self.releases.leave();
+                    self.page = Page::Albums;
+                }
                 self.counts = ProblemKind::ALL.map(|kind| library.count(kind));
                 self.library = Arc::new(library);
                 self.artists.load(&self.library);
@@ -383,7 +405,7 @@ impl MainWindow {
     }
 
     pub fn start_scan(&mut self, cx: &mut Context<Self>) {
-        if self.scan.is_some() || self.lossy.is_busy() {
+        if self.is_busy() {
             return;
         }
         self.message = None;
@@ -401,6 +423,18 @@ impl MainWindow {
         })
         .detach();
         cx.notify();
+    }
+
+    pub fn show_message(&mut self, text: SharedString, warnings: Vec<SharedString>) {
+        self.message = Some(Message {
+            text,
+            warnings,
+            is_error: false,
+        });
+    }
+
+    pub fn clear_message(&mut self) {
+        self.message = None;
     }
 
     pub fn show_error(&mut self, text: SharedString) {
@@ -482,7 +516,13 @@ impl MainWindow {
                     .child(printable(&folder.to_string_lossy()))
             }));
         }
-        bar.child(
+        if self.page == Page::Release {
+            return bar.child(self.render_look_up(cx));
+        }
+        bar.when(self.page == Page::ToFix(ProblemKind::MusicBrainz), |bar| {
+            bar.child(self.render_find(cx))
+        })
+        .child(
             div().w(px(250.)).flex_shrink(1.).child(
                 Input::new(&self.search)
                     .id("search")
@@ -497,7 +537,7 @@ impl MainWindow {
                 .outline()
                 .tooltip("Look for new and changed files")
                 .loading(self.scan.is_some())
-                .disabled(self.lossy.is_busy())
+                .disabled(self.lossy.is_busy() || self.releases.finding.is_some())
                 .on_click(cx.listener(|this, _, _, cx| this.start_scan(cx))),
         )
     }
@@ -563,6 +603,9 @@ impl MainWindow {
         if let Some(scan) = &self.scan {
             return self.render_progress(scan, cx).into_any_element();
         }
+        if let Some(finding) = &self.releases.finding {
+            return render_finding(finding, cx).into_any_element();
+        }
         let (text, warnings, is_error) = match &self.message {
             Some(message) => (
                 message.text.clone(),
@@ -589,7 +632,9 @@ impl MainWindow {
             Page::Tracks => (self.table.read(cx).delegate().positions.len(), "track"),
             Page::ToFix(ProblemKind::Unreadable) => (self.queue.len(), "unreadable file"),
             Page::ToFix(_) => (self.queue.len(), "album"),
-            Page::LossyCopy | Page::Settings => (self.library.tracks().len(), "track"),
+            Page::Release | Page::LossyCopy | Page::Settings => {
+                (self.library.tracks().len(), "track")
+            }
         };
         let plural = if number == 1 { "" } else { "s" };
         let shown: SharedString = format!("{} {thing}{plural}", thousands(number)).into();
@@ -622,28 +667,11 @@ impl MainWindow {
                 Some(*done as f32 / *total as f32 * 100.),
             ),
         };
-        h_flex()
-            .w_full()
-            .gap_4()
-            .child(div().w(px(220.)).flex_none().child(text))
-            .child(
-                div().flex_1().child(
-                    Progress::new("progress")
-                        .loading(value.is_none())
-                        .value(value.unwrap_or(0.)),
-                ),
-            )
-            .child(
-                Button::new("cancel")
-                    .label("Cancel")
-                    .xsmall()
-                    .outline()
-                    .on_click(cx.listener(|this, _, _, _| {
-                        if let Some(scan) = &this.scan {
-                            scan.running.cancel();
-                        }
-                    })),
-            )
+        progress(text, value).child(cancel_button().on_click(cx.listener(|this, _, _, _| {
+            if let Some(scan) = &this.scan {
+                scan.running.cancel();
+            }
+        })))
     }
 
     fn render_content(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -680,6 +708,7 @@ impl MainWindow {
         match self.page {
             Page::LossyCopy => self.render_lossy(cx),
             Page::Settings => self.render_settings(cx),
+            Page::Release => self.render_release(cx),
             Page::ToFix(kind) => self.render_to_fix(kind, window, cx),
             Page::Artists => self.render_artists(cx),
             Page::Albums if !self.shows_table => self.render_shelf(cx),
@@ -691,7 +720,7 @@ impl MainWindow {
     /// Whether the page has details about the selected thing next to it.
     fn has_details(&self) -> bool {
         match self.page {
-            Page::LossyCopy | Page::Settings | Page::ToFix(_) => false,
+            Page::Release | Page::LossyCopy | Page::Settings | Page::ToFix(_) => false,
             Page::Artists | Page::Albums | Page::Tracks => !self.is_empty(),
         }
     }
@@ -762,6 +791,47 @@ impl Render for MainWindow {
     }
 }
 
+/// What comes from the index at once.
+type FromIndex = (Library, Covers, HashMap<usize, Pick>);
+
+fn render_finding(finding: &Finding, cx: &Context<MainWindow>) -> impl IntoElement + use<> {
+    let (text, value) = match &finding.newest {
+        Some(matching::Event::Searching { done, total, title }) => (
+            format!(
+                "Album {} of {total}: {}",
+                done + 1,
+                printable(title.as_deref().unwrap_or("No title"))
+            ),
+            Some(*done as f32 / *total as f32 * 100.),
+        ),
+        _ => ("Starting".to_owned(), None),
+    };
+    progress(text, value).child(cancel_button().on_click(cx.listener(|this, _, _, _| {
+        if let Some(finding) = &this.releases.finding {
+            finding.running.cancel();
+        }
+    })))
+}
+
+/// What's happening, and a bar from 0 to 100 if it's known how far it is.
+fn progress(text: String, value: Option<f32>) -> Div {
+    h_flex()
+        .w_full()
+        .gap_4()
+        .child(div().w(px(220.)).flex_none().truncate().child(text))
+        .child(
+            div().flex_1().child(
+                Progress::new("progress")
+                    .loading(value.is_none())
+                    .value(value.unwrap_or(0.)),
+            ),
+        )
+}
+
+fn cancel_button() -> Button {
+    Button::new("cancel").label("Cancel").xsmall().outline()
+}
+
 impl Message {
     fn error(text: impl Into<SharedString>) -> Self {
         Self {
@@ -805,6 +875,6 @@ impl MainWindow {
     }
 
     pub const fn is_idle(&self) -> bool {
-        self.scan.is_none() && !self.lossy.is_busy() && !self.is_loading
+        !self.is_busy() && !self.is_loading && !self.releases.is_searching()
     }
 }
