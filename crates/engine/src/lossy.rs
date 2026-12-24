@@ -16,7 +16,7 @@ use recension_core::lossy::{self, Plan, Settings, Situation};
 use recension_core::text::count;
 use recension_index::Stamp;
 
-use crate::config::{Config, Folders};
+use crate::config::Config;
 use crate::files::{Disk, Files};
 use crate::scan::{self, Options};
 use crate::{Engine, Running, real_path};
@@ -148,7 +148,7 @@ impl Prepared {
                 .collect();
             let run = Run {
                 library: &Disk::new(self.engine.config.library.clone()),
-                target: &target(&self.folder),
+                target: &Folder::new(self.folder.clone(), Some(self.engine.config.data.clone())),
                 encoder: &Encoders,
                 copy: &self.copy,
                 tags: &tags,
@@ -190,7 +190,10 @@ pub(crate) fn prepare(
         return Ok(None);
     }
 
-    run::recover(&mut index, &target(&folder))?;
+    run::recover(
+        &mut index,
+        &Folder::new(folder.clone(), Some(engine.config.data.clone())),
+    )?;
     let Some(copy) = list(&Disk::new(folder.clone()), &folder, &mut report, cancel)? else {
         return Ok(None);
     };
@@ -231,13 +234,6 @@ pub(crate) fn check_folder(config: &Config, folder: &Path) -> Result<(), Error> 
         }
     }
     Ok(())
-}
-
-fn target(folder: &Path) -> Folder {
-    let home = Folders::from_env()
-        .ok()
-        .map(|folders| folders.data().to_owned());
-    Folder::new(folder.to_owned(), home)
 }
 
 /// Makes sure that nobody else works on this folder. The system releases the lock

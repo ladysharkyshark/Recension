@@ -25,6 +25,8 @@ pub struct Config {
     pub covers: PathBuf,
     /// A file for the page that was open last.
     pub last_page: PathBuf,
+    /// Where programs keep the user's files. The trash is in there.
+    pub data: PathBuf,
     /// What the window starts with.
     pub first_page: FirstPage,
     /// The window's colours.
@@ -325,6 +327,7 @@ impl Config {
             index: folders.data.join("recension/index.db"),
             covers: folders.cache.join("recension/covers"),
             last_page: folders.state.join("recension/last-page"),
+            data: folders.data().to_owned(),
             first_page: values.first_page,
             theme: values.theme,
             lossy_copy: values.lossy_copy.map(absolute).transpose()?,

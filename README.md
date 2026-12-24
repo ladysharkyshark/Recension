@@ -27,6 +27,8 @@ recension sync --dry-run
 recension sync
 ```
 
+The window has a page for the same thing.
+
 Then copy that folder to the phone, for example with `rsync --exclude='.Trash-*'`.
 Use a folder only for this, because `sync` moves everything it doesn't recognise to
 the trash, after asking.
