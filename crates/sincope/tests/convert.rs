@@ -3,7 +3,7 @@
 mod common;
 
 use common::{Random, assert_chunks_make_no_difference, assert_close, convert, measure};
-use sincope::{Channels, Fast, Full, Resampler, convert::Convert, quality::Quality};
+use sincope::{Channels, Full, LowLatency, Resampler, convert::Convert, quality::Quality};
 use std::f64::consts::PI;
 
 sincope::convert! {
@@ -17,7 +17,7 @@ sincope::convert! {
 /// Calls `$check::<FROM, TO, Quality>()` for all of them.
 macro_rules! for_all {
     ($check:ident) => {
-        for_all!($check, Fast);
+        for_all!($check, LowLatency);
         for_all!($check, Full);
         $check::<48_000, 16_000, Full>();
         $check::<32_000, 16_000, Speech>();
@@ -58,6 +58,45 @@ fn lengths_are_exact() {
     for_all!(check);
 }
 
+/// These numbers are in the documentation, in `quality.rs` and `design.md`.
+#[test]
+fn latency_is_as_documented() {
+    fn check<const FROM: u32, const TO: u32, Q: Convert<FROM, TO>>(documented: f64) {
+        let mut resampler = Resampler::<FROM, TO, Q>::new();
+        let mut output = [0.0; 10_000];
+        let (mut written, mut worst) = (0, 0.0_f64);
+        for consumed in 1..=30_000 {
+            let progress = resampler.process(&[0.1], &mut output);
+            assert_eq!(progress.consumed, 1);
+            if progress.written > 0 {
+                let now = f64::from(consumed) / f64::from(FROM);
+                worst = worst.max(now - written as f64 / f64::from(TO));
+            }
+            written += progress.written;
+        }
+        let latency = 1000.0 * worst;
+        assert!(
+            latency <= documented && latency > 0.8 * documented,
+            "{FROM} to {TO}: {latency:.2} ms, but the documentation says {documented} ms"
+        );
+    }
+
+    check::<44_100, 48_000, LowLatency>(1.1);
+    check::<48_000, 44_100, LowLatency>(1.1);
+    check::<88_200, 44_100, LowLatency>(1.1);
+    check::<96_000, 48_000, LowLatency>(0.6);
+    check::<176_400, 44_100, LowLatency>(1.2);
+    check::<192_000, 48_000, LowLatency>(0.7);
+
+    check::<44_100, 48_000, Full>(97.0);
+    check::<48_000, 44_100, Full>(97.0);
+    check::<88_200, 44_100, Full>(41.0);
+    check::<96_000, 48_000, Full>(37.0);
+    check::<176_400, 44_100, Full>(41.0);
+    check::<192_000, 48_000, Full>(38.0);
+    check::<48_000, 16_000, Full>(47.0);
+}
+
 /// The highest frequency that has to be kept.
 fn passband<const FROM: u32, const TO: u32, Q: Quality>() -> f64 {
     Q::PROFILE.response(FROM, TO).passband
@@ -93,7 +132,7 @@ fn nothing_folds_into_the_part_to_keep_clean() {
                 response.stopband + (from / 2.0 - response.stopband) * f64::from(i) / 60.0;
             // With two steps, more than one range ends up above the passband.
             let folded = (frequency - (frequency / to).round() * to).abs();
-            if folded > response.passband && Q::PROFILE == Fast::PROFILE {
+            if folded > response.passband && Q::PROFILE == LowLatency::PROFILE {
                 continue;
             }
             let angle = 2.0 * PI * frequency / from;
