@@ -10,7 +10,7 @@ use recension_engine::core::library::{Filter, Library};
 use recension_engine::core::problem::ProblemKind;
 use recension_engine::scan::{Event, Options, Summary};
 
-use crate::command::{Command, Id, Listing};
+use crate::command::{Command, Id};
 use crate::interrupt::Interrupt;
 use crate::output::{human, json};
 
@@ -49,7 +49,10 @@ impl Session {
             }
             Command::Albums(listing) => {
                 let library = self.library()?;
-                let found = library.find(filter(&listing, &listing.text()));
+                let found = library.find(Filter {
+                    text: &listing.text(),
+                    problem: listing.problem,
+                });
                 if listing.json {
                     json::albums(out, library, &found)?;
                 } else {
@@ -58,7 +61,10 @@ impl Session {
             }
             Command::Tracks(listing) => {
                 let library = self.library()?;
-                let found = library.find(filter(&listing, &listing.text()));
+                let found = library.find(Filter {
+                    text: &listing.text(),
+                    problem: listing.problem,
+                });
                 if listing.json {
                     json::tracks(out, library, &found)?;
                 } else {
@@ -121,13 +127,6 @@ impl Session {
         }
         drop(progress);
         Ok(scan.finish()?)
-    }
-}
-
-fn filter<'a>(listing: &Listing, text: &'a str) -> Filter<'a> {
-    Filter {
-        text,
-        problem: listing.problem,
     }
 }
 

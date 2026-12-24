@@ -8,11 +8,13 @@
 //! The dangerous step is the last one, because a disk that isn't mounted looks
 //! just like a library whose files were all deleted.
 
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use recension_core::file::FileKind;
+use recension_core::text::{count, printable};
 use recension_index::{Content, Index, Record, Stamp};
 
 use crate::files::{Files, Item, ItemKind};
@@ -64,6 +66,36 @@ pub struct Summary {
     pub linked_folders: Vec<PathBuf>,
     /// Whether the scan was stopped early.
     pub cancelled: bool,
+}
+
+impl Summary {
+    /// What the user should know, one line each.
+    #[must_use]
+    pub fn warnings(&self) -> Vec<String> {
+        let unreadable = self.unreadable_folders.iter().map(|(folder, error)| {
+            let folder = printable(&folder.to_string_lossy());
+            format!("Couldn't read the folder {folder}: {error}")
+        });
+        let linked = self.linked_folders.iter().map(|folder| {
+            let folder = printable(&folder.to_string_lossy());
+            format!("Skipped the linked folder {folder}")
+        });
+        unreadable.chain(linked).collect()
+    }
+}
+
+/// Like `120 files: 3 new, 1 changed, 0 gone`.
+impl fmt::Display for Summary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}: {} new, {} changed, {} gone",
+            count(self.files, "file"),
+            self.added,
+            self.updated,
+            self.removed,
+        )
+    }
 }
 
 /// Why a scan didn't happen. The index is unchanged.

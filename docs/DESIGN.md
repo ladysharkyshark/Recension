@@ -128,7 +128,7 @@ against AccurateRip.
 
 | Job | Library | Candidate crate |
 |---|---|---|
-| FLAC | libFLAC | `flac-bound` or `libflac-sys` |
+| FLAC, both encoding and decoding | libFLAC | `flac-bound` or `libflac-sys` |
 | Opus | libopusenc | `opusenc` |
 | AVIF | libavif | `libavif` |
 | ALAC decoding | | `symphonia` |
@@ -137,6 +137,9 @@ against AccurateRip.
 | Trash | freedesktop spec | `trash` is unmaintained (5.4.2 is final); wrap or replace it |
 
 After each FLAC encode, decode it and compare with the samples given to the encoder.
+
+The rest of the app uses FLAC through one small interface, so that another library
+can replace libFLAC later. Reading tags is separate and doesn't use libFLAC.
 
 ## Specs
 

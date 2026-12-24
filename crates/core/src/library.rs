@@ -87,6 +87,25 @@ pub struct Matches {
     pub unreadable: Vec<usize>,
 }
 
+impl LibraryTrack {
+    /// Where it is on its album, like `2-07` with a disc number or `07` without.
+    #[must_use]
+    pub fn position(&self) -> Option<String> {
+        let track = self.track.tags.number(Key::TrackNumber)?;
+        Some(match self.track.tags.number(Key::DiscNumber) {
+            Some(disc) => format!("{disc}-{track:02}"),
+            None => format!("{track:02}"),
+        })
+    }
+
+    /// Its problems as text, like `no lyrics, no title`.
+    #[must_use]
+    pub fn describe_problems(&self) -> String {
+        let problems: Vec<_> = self.problems.iter().map(Problem::to_string).collect();
+        problems.join(", ")
+    }
+}
+
 impl Library {
     /// Sorts out what belongs together and checks everything.
     ///
@@ -163,6 +182,30 @@ impl Library {
     #[must_use]
     pub fn unreadable(&self) -> &[Unreadable] {
         &self.unreadable
+    }
+
+    /// The problems of an album and its tracks as text, like `no cover, no
+    /// lyrics (3)`. The number is missing if it's all tracks.
+    #[must_use]
+    pub fn describe_problems(&self, album: &Album) -> String {
+        let mut counted: Vec<(Problem, usize)> = Vec::new();
+        for track in &self.tracks[album.tracks.clone()] {
+            for &problem in &track.problems {
+                match counted.iter_mut().find(|(known, _)| *known == problem) {
+                    Some((_, count)) => *count += 1,
+                    None => counted.push((problem, 1)),
+                }
+            }
+        }
+        let of_tracks = counted.into_iter().map(|(problem, count)| {
+            if count == album.tracks.len() {
+                problem.to_string()
+            } else {
+                format!("{problem} ({count})")
+            }
+        });
+        let of_album = album.problems.iter().map(Problem::to_string);
+        of_album.chain(of_tracks).collect::<Vec<_>>().join(", ")
     }
 
     /// Everything that matches `filter`, in the library's order.

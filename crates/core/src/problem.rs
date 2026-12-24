@@ -70,6 +70,29 @@ impl ProblemKind {
             Self::Unreadable => "unreadable",
         }
     }
+
+    /// What it means, in a few words.
+    #[must_use]
+    pub const fn meaning(self) -> &'static str {
+        match self {
+            Self::Lyrics => "missing or unsynced lyrics",
+            Self::Cover => "no cover in the folder",
+            Self::MusicBrainz => "missing MusicBrainz IDs",
+            Self::Format => "not 16-bit FLAC at 44.1 or 48 kHz",
+            Self::Tags => "missing or damaged tags",
+            Self::Unreadable => "couldn't be read",
+        }
+    }
+
+    /// What [`Library::count`](crate::library::Library::count) counts for it.
+    #[must_use]
+    pub const fn counts(self) -> &'static str {
+        match self {
+            Self::Cover => "album",
+            Self::Unreadable => "file",
+            Self::Lyrics | Self::MusicBrainz | Self::Format | Self::Tags => "track",
+        }
+    }
 }
 
 impl Problem {

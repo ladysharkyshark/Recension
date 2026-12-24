@@ -3,11 +3,11 @@
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::Path;
-use std::time::Duration;
 
 use recension_engine::core::library::{Album, Library, LibraryTrack, Matches};
-use recension_engine::core::problem::{Problem, ProblemKind};
+use recension_engine::core::problem::ProblemKind;
 use recension_engine::core::tags::{Entry, Key};
+use recension_engine::core::text::{count, duration, printable};
 use recension_engine::scan::Summary;
 use unicode_width::UnicodeWidthStr;
 
@@ -18,20 +18,10 @@ use crate::command::Id;
 const WIDEST_COLUMN: usize = 40;
 
 pub fn summary(out: &mut impl Write, summary: &Summary) -> io::Result<()> {
-    for (folder, error) in &summary.unreadable_folders {
-        writeln!(out, "Couldn't read the folder {}: {error}", path(folder))?;
+    for warning in summary.warnings() {
+        writeln!(out, "{warning}")?;
     }
-    for folder in &summary.linked_folders {
-        writeln!(out, "Skipped the linked folder {}", path(folder))?;
-    }
-    writeln!(
-        out,
-        "{}: {} new, {} changed, {} gone",
-        count(summary.files, "file"),
-        summary.added,
-        summary.updated,
-        summary.removed,
-    )
+    writeln!(out, "{summary}")
 }
 
 pub fn albums(out: &mut impl Write, library: &Library, found: &Matches) -> io::Result<()> {
@@ -43,7 +33,7 @@ pub fn albums(out: &mut impl Write, library: &Library, found: &Matches) -> io::R
             album.year.map(|year| year.to_string()).unwrap_or_default(),
             optional(album.title.as_deref()),
             count(album.tracks.len(), "track"),
-            list(&album_problems(library, album)),
+            library.describe_problems(album),
         ]
     });
     table(out, rows)?;
@@ -60,8 +50,8 @@ pub fn tracks(out: &mut impl Write, library: &Library, found: &Matches) -> io::R
             tag(Key::Artist),
             tag(Key::Album),
             tag(Key::Title),
-            time(track.track.audio.duration),
-            list(&track.problems),
+            duration(track.track.audio.duration),
+            track.describe_problems(),
         ]
     });
     table(out, rows)?;
@@ -81,25 +71,22 @@ pub fn album(out: &mut impl Write, library: &Library, album: &Album) -> io::Resu
         ["Folder", &path(&album.folder)],
         ["Covers", &optional(Some(&covers.join(", ")))],
         ["Album ID", &optional(album.musicbrainz_id.as_deref())],
-        ["Problems", &optional(Some(&list(&album.problems)))],
+        [
+            "Problems",
+            &optional(Some(&library.describe_problems(album))),
+        ],
     ];
     table(out, details.map(|row| row.map(str::to_owned)))?;
     writeln!(out)?;
 
     let rows = album.tracks.clone().map(|position| {
         let track = &library.tracks()[position];
-        let number = |key| track.track.tags.number(key);
-        let place = match (number(Key::DiscNumber), number(Key::TrackNumber)) {
-            (Some(disc), Some(track)) => format!("{disc}-{track:02}"),
-            (None, Some(track)) => format!("{track:02}"),
-            (_, None) => "?".to_owned(),
-        };
         [
             Id::Track(position).to_string(),
-            place,
+            optional(track.position().as_deref()),
             optional(track.track.tags.first(Key::Title)),
-            time(track.track.audio.duration),
-            list(&track.problems),
+            duration(track.track.audio.duration),
+            track.describe_problems(),
         ]
     });
     table(out, rows)
@@ -113,10 +100,10 @@ pub fn track(out: &mut impl Write, track: &LibraryTrack) -> io::Result<()> {
         ["File", &path(&track.track.path)],
         ["Album", &Id::Album(track.album).to_string()],
         ["Format", &audio.to_string()],
-        ["Length", &time(audio.duration)],
+        ["Length", &duration(audio.duration)],
         ["Lyrics files", &optional(Some(&lyrics.join(", ")))],
         ["Embedded cover", embedded],
-        ["Problems", &optional(Some(&list(&track.problems)))],
+        ["Problems", &optional(Some(&track.describe_problems()))],
     ];
     table(out, details.map(|row| row.map(str::to_owned)))?;
     writeln!(out)?;
@@ -136,39 +123,13 @@ pub fn track(out: &mut impl Write, track: &LibraryTrack) -> io::Result<()> {
 
 pub fn problems(out: &mut impl Write, counts: &[(ProblemKind, usize)]) -> io::Result<()> {
     let rows = counts.iter().map(|&(kind, number)| {
-        let (thing, meaning) = match kind {
-            ProblemKind::Lyrics => ("track", "missing or unsynced lyrics"),
-            ProblemKind::Cover => ("album", "no cover in the folder"),
-            ProblemKind::MusicBrainz => ("track", "missing MusicBrainz IDs"),
-            ProblemKind::Format => ("track", "not 16-bit FLAC at 44.1 or 48 kHz"),
-            ProblemKind::Tags => ("track", "missing or damaged tags"),
-            ProblemKind::Unreadable => ("file", "couldn't be read"),
-        };
-        [kind.name().into(), count(number, thing), meaning.into()]
+        [
+            kind.name().into(),
+            count(number, kind.counts()),
+            kind.meaning().into(),
+        ]
     });
     table(out, rows)
-}
-
-/// The album's own problems, then those of its tracks with how many have them.
-fn album_problems(library: &Library, album: &Album) -> Vec<String> {
-    let mut found: Vec<String> = album.problems.iter().map(Problem::to_string).collect();
-    let mut counted: Vec<(Problem, usize)> = Vec::new();
-    for track in &library.tracks()[album.tracks.clone()] {
-        for &problem in &track.problems {
-            match counted.iter_mut().find(|(known, _)| *known == problem) {
-                Some((_, count)) => *count += 1,
-                None => counted.push((problem, 1)),
-            }
-        }
-    }
-    found.extend(counted.into_iter().map(|(problem, count)| {
-        if count == album.tracks.len() {
-            problem.to_string()
-        } else {
-            format!("{problem} ({count})")
-        }
-    }));
-    found
 }
 
 fn unreadable(out: &mut impl Write, library: &Library, found: &Matches) -> io::Result<()> {
@@ -205,12 +166,6 @@ fn table<const N: usize>(
     Ok(())
 }
 
-/// Replaces control characters, because a tag could otherwise do anything a
-/// program can do to the terminal.
-fn printable(text: &str) -> String {
-    text.replace(char::is_control, "\u{fffd}")
-}
-
 fn path(path: &Path) -> String {
     match path.to_string_lossy() {
         text if text.is_empty() => ".".to_owned(),
@@ -223,26 +178,6 @@ fn optional(text: Option<&str>) -> String {
     match text {
         None | Some("") => "-".to_owned(),
         Some(text) => text.to_owned(),
-    }
-}
-
-fn list(problems: &[impl ToString]) -> String {
-    let problems: Vec<_> = problems.iter().map(ToString::to_string).collect();
-    problems.join(", ")
-}
-
-fn count(number: usize, thing: &str) -> String {
-    let plural = if number == 1 { "" } else { "s" };
-    format!("{number} {thing}{plural}")
-}
-
-fn time(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
-    if hours > 0 {
-        format!("{hours}:{minutes:02}:{seconds:02}")
-    } else {
-        format!("{minutes}:{seconds:02}")
     }
 }
 
@@ -274,15 +209,6 @@ mod tests {
         assert_eq!(
             printed(&[["\x1b[2J\r\nhi"]]),
             "\u{fffd}[2J\u{fffd}\u{fffd}hi\n"
-        );
-    }
-
-    #[test]
-    fn times_are_short() {
-        let time = |seconds| super::time(Duration::from_secs(seconds));
-        assert_eq!(
-            [time(9), time(605), time(3661)],
-            ["0:09", "10:05", "1:01:01"]
         );
     }
 }

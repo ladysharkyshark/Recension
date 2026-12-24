@@ -1,4 +1,6 @@
-//! When two pieces of text count as the same.
+//! Compares text, and prepares it for showing.
+
+use std::time::Duration;
 
 use unicode_normalization::UnicodeNormalization;
 
@@ -41,6 +43,32 @@ pub fn fold(text: &str) -> String {
     folded.nfc().collect()
 }
 
+/// Replaces control characters. A tag could otherwise do anything to a terminal
+/// that a program can do, or take up several lines in a list.
+#[must_use]
+pub fn printable(text: &str) -> String {
+    text.replace(char::is_control, "\u{fffd}")
+}
+
+/// Writes a duration like `3:05` or `1:00:10`.
+#[must_use]
+pub fn duration(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{seconds:02}")
+    } else {
+        format!("{minutes}:{seconds:02}")
+    }
+}
+
+/// Writes a number and what it counts, like `1 track` or `3 tracks`.
+#[must_use]
+pub fn count(number: usize, thing: &str) -> String {
+    let plural = if number == 1 { "" } else { "s" };
+    format!("{number} {thing}{plural}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +95,21 @@ mod tests {
         assert_ne!(fold("はな"), fold("ばな"));
         assert_eq!(fold("ｶﾞ"), "ガ");
         assert_eq!(fold("한국"), "한국");
+    }
+
+    #[test]
+    fn durations_are_short() {
+        let text = |seconds| duration(Duration::from_secs(seconds));
+        assert_eq!(
+            [text(9), text(605), text(3661)],
+            ["0:09", "10:05", "1:01:01"]
+        );
+    }
+
+    #[test]
+    fn printable_text_stays_on_its_line() {
+        assert_eq!(printable("a\r\n\x1b[2Jb"), "a\u{fffd}\u{fffd}\u{fffd}[2Jb");
+        assert_eq!(printable("Björk か"), "Björk か");
     }
 
     proptest! {
