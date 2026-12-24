@@ -4,8 +4,8 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
-use recension_engine::Error;
 use recension_engine::config::{self, Change, Config, FirstPage, Folders, Theme};
+use recension_engine::{Engine, Error};
 use tempfile::TempDir;
 
 /// A home with a folder for music.
@@ -157,4 +157,25 @@ fn sets_up_the_lossy_copy() {
     assert!(matches!(error, Error::Config(config::Error::NotAFolder(_))));
     let error = home.refuses(&Change::LossyCopy("~/music/phone".into()));
     assert!(matches!(error, Error::Lossy(_)), "{error}");
+}
+
+#[test]
+fn starts_with_the_last_page_if_asked_to() {
+    let home = Home::with("library = '~/music'");
+    let engine = |page| {
+        let config = home.change(&Change::FirstPage(page)).unwrap();
+        Engine::new(config).unwrap()
+    };
+    let tracks = engine(FirstPage::Tracks);
+    tracks.remember_page(FirstPage::Artists).unwrap();
+    assert_eq!(tracks.first_page(), FirstPage::Tracks);
+    // Nothing is written unless it's needed.
+    assert!(!home.path(".local/state").exists());
+
+    let last = engine(FirstPage::Last);
+    assert_eq!(last.first_page(), FirstPage::Albums);
+    last.remember_page(FirstPage::Artists).unwrap();
+    assert_eq!(last.first_page(), FirstPage::Artists);
+    fs::write(&last.config().last_page, "nonsense").unwrap();
+    assert_eq!(last.first_page(), FirstPage::Albums);
 }

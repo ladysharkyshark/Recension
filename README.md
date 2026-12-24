@@ -12,11 +12,11 @@ It doesn't change any music in the library yet.
 ```sh
 cargo install --path apps/cli
 cargo install --path apps/gui
-recension config library /path/to/your/music
 ```
 
-`recension-gui` opens a window. `recension` opens a prompt, and `recension --help`
-lists the commands for scripts.
+`recension-gui` opens a window, which asks for your music folder the first time.
+`recension` opens a prompt, and `recension --help` lists the commands for scripts.
+There you set the folder with `recension config library /path/to/your/music`.
 
 For the phone, songs become Opus files and covers become AVIF files:
 
@@ -31,8 +31,8 @@ Then copy that folder to the phone, for example with `rsync --exclude='.Trash-*'
 Use a folder only for this, because `sync` moves everything it doesn't recognise to
 the trash, after asking.
 
-The settings are in `~/.config/recension/config.toml`. You can edit that file, or use
-`recension config`, which leaves your comments alone.
+The settings are in `~/.config/recension/config.toml`. You can edit that file, or use the
+window or `recension config`, which leave your comments alone.
 
 ## The rest
 

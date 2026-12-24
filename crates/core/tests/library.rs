@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use proptest::prelude::*;
-use recension_core::library::{Album, Artist, CoverSource, Filter, Library, Unreadable};
+use recension_core::library::{
+    Album, AlbumOrder, Artist, CoverSource, Filter, Library, Unreadable,
+};
 use recension_core::problem::{Problem, ProblemKind};
 use recension_core::tags::{Entry, Key, Tags};
 use recension_core::track::{Audio, Codec, Track};
@@ -191,6 +193,90 @@ mod albums {
     }
 
     #[test]
+    fn sorts_by_title_or_newest_year() {
+        let album = |title, date| track(title, &[("ALBUM", title), ("DATE", date)]);
+        let tracks = vec![
+            album("Émilie", "1990"),
+            album("dub", "2010"),
+            album("Zebra", ""),
+            track("none", &[]),
+        ];
+        let library = library(tracks, &[]);
+        let sorted = |order| {
+            let mut positions: Vec<_> = (0..4).collect();
+            library.sort_albums(&mut positions, order);
+            let title = |&position: &usize| library.albums()[position].title.as_deref();
+            positions.iter().map(title).collect::<Vec<_>>()
+        };
+        let [emilie, dub, zebra] = ["Émilie", "dub", "Zebra"].map(Some);
+        assert_eq!(sorted(AlbumOrder::Title), [dub, emilie, zebra, None]);
+        assert_eq!(sorted(AlbumOrder::Year), [dub, emilie, zebra, None]);
+        assert_eq!(sorted(AlbumOrder::Artist), [emilie, dub, zebra, None]);
+    }
+
+    #[test]
+    fn knows_which_tags_the_tracks_share() {
+        let library = library(
+            vec![
+                track(
+                    "1.flac",
+                    &[
+                        ("Album", "A"),
+                        ("TITLE", "x"),
+                        ("GENRE", "a"),
+                        ("GENRE", "b"),
+                    ],
+                ),
+                track(
+                    "2.flac",
+                    &[
+                        ("GENRE", "a"),
+                        ("GENRE", "b"),
+                        ("TITLE", "y"),
+                        ("ALBUM", "A"),
+                        ("MOOD", "z"),
+                    ],
+                ),
+            ],
+            &[],
+        );
+        let shared = library.shared_tags(&library.albums()[0]);
+        let shared: Vec<_> = shared
+            .iter()
+            .map(|(name, value)| (&name[..], value.as_deref()))
+            .collect();
+        assert_eq!(
+            shared,
+            [
+                ("ALBUM", Some("A")),
+                ("TITLE", None),
+                ("GENRE", Some("a\nb")),
+                ("MOOD", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn adds_up_the_tracks() {
+        let library = library(vec![complete("a/1.flac"), complete("a/2.flac")], &[]);
+        let duration = library.duration(&library.albums()[0]);
+        assert_eq!(duration, Duration::from_secs(360));
+    }
+
+    #[test]
+    fn a_format_is_shared_by_all_tracks() {
+        let mut tracks = vec![complete("a/1.flac"), complete("a/2.flac")];
+        let same = library(tracks.clone(), &[]);
+        let rate = |library: &Library| {
+            let audio = library.shared_format(&library.albums()[0]);
+            audio.map(|audio| audio.sample_rate)
+        };
+        assert_eq!(rate(&same), Some(44_100));
+        tracks[1].audio.sample_rate = 48_000;
+        assert_eq!(rate(&library(tracks, &[])), None);
+    }
+
+    #[test]
     fn positions_have_two_digits() {
         let position = |fields| {
             let library = library(vec![track("1.flac", fields)], &[]);
@@ -292,6 +378,21 @@ mod artists {
         let song = track("1.flac", &[("ARTIST", "Simon & Garfunkel")]);
         let library = library(vec![song], &[]);
         assert_eq!(names(&library.track_artists()), [Some("Simon & Garfunkel")]);
+    }
+
+    #[test]
+    fn artists_can_be_searched_by_name() {
+        let artist = |name: Option<&str>| Artist {
+            name: name.map(str::to_owned),
+            albums: vec![0],
+            tracks: vec![0],
+        };
+        let bjork = artist(Some("Björk Guðmundsdóttir"));
+        assert!(bjork.matches("gudmund BJORK"));
+        assert!(bjork.matches(""));
+        assert!(!bjork.matches("bjork trio"));
+        assert!(artist(None).matches(" "));
+        assert!(!artist(None).matches("a"));
     }
 
     #[test]
@@ -425,6 +526,14 @@ mod problems {
         assert_eq!(
             library.describe_problems(album),
             "no cover, no lyrics, needs converting (1)"
+        );
+        assert_eq!(
+            library.problem_kinds(album),
+            [
+                (ProblemKind::Lyrics, 2),
+                (ProblemKind::Cover, 2),
+                (ProblemKind::Format, 1),
+            ]
         );
     }
 
