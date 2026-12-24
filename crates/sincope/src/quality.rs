@@ -7,11 +7,35 @@
 //!
 //! A [`Quality`] says where that room is:
 //!
-//! - [`Fast`] keeps everything up to 20 kHz clean. Unwanted frequencies can end
-//!   up above that, where nearly nobody hears them.
 //! - [`Full`] allows no unwanted frequencies at all. It works on large blocks,
-//!   so it needs more memory, and its output lags further behind. Halving the rate
-//!   takes longer than with [`Fast`]. Between 44.1 and 48 kHz, it is faster.
+//!   which is good for files, and the default.
+//! - [`LowLatency`] is for live audio. It keeps everything up to 20 kHz clean.
+//!   Unwanted frequencies can end up above that, where nearly nobody hears them.
+//!
+//! # Latency
+//!
+//! This is how far the output lags behind the input, at most, if samples come in
+//! one by one. In larger chunks, the length of a chunk comes on top.
+//!
+//! | From | To | [`LowLatency`] | [`Full`] |
+//! |---|---|---|---|
+//! | 44.1 kHz | 48 kHz | 1.1 ms | 97 ms |
+//! | 48 kHz | 44.1 kHz | 1.1 ms | 97 ms |
+//! | 88.2 kHz | 44.1 kHz | 1.1 ms | 41 ms |
+//! | 96 kHz | 48 kHz | 0.6 ms | 37 ms |
+//! | 176.4 kHz | 44.1 kHz | 1.2 ms | 41 ms |
+//! | 192 kHz | 48 kHz | 0.7 ms | 38 ms |
+//! | 48 kHz | 16 kHz | | 47 ms |
+//!
+//! Every filter needs some samples from after each output, so there is always some
+//! latency. `Full` also waits until two whole blocks are there. In a file, neither
+//! matters: the output still starts with the first sample and has the right length.
+//!
+//! # Speed and memory
+//!
+//! Between 44.1 and 48 kHz, `Full` is faster. When halving the rate, `LowLatency`
+//! is. It also needs far less memory: 0.4 to 33 KB for each channel instead of 41
+//! to 66 KB.
 //!
 //! You can write your own, and use [`convert!`](crate::convert!) to build its
 //! filters.
@@ -39,13 +63,14 @@ pub trait Quality {
     const PROFILE: Profile;
 }
 
-/// Clean up to 20 kHz, and fast.
+/// Clean up to 20 kHz, and with almost no delay.
 ///
-/// Frequencies above 20 kHz may be mirrored to somewhere else above 20 kHz.
+/// Frequencies above 20 kHz may be mirrored to somewhere else above 20 kHz. See
+/// [the comparison](self#latency) with [`Full`].
 #[derive(Clone, Copy, Debug, Default)]
-pub struct Fast;
+pub struct LowLatency;
 
-impl Quality for Fast {
+impl Quality for LowLatency {
     const PROFILE: Profile = Profile {
         passband: Passband::Hz(20_000.0),
         folding: Folding::AbovePassband,
@@ -53,7 +78,7 @@ impl Quality for Fast {
     };
 }
 
-/// Clean everywhere, but with more delay.
+/// Clean everywhere, but with more delay. The default.
 ///
 /// Keeps 90.7% of what the lower rate can hold: up to 20 kHz at 44.1 kHz, and
 /// 21.8 kHz at 48 kHz. From there it fades out, and nothing is mirrored.
@@ -113,7 +138,7 @@ impl Profile {
     /// # Panics
     ///
     /// If the lower rate can't hold the whole passband. For example, 16 kHz audio
-    /// has nothing above 8 kHz, so [`Fast`] can't promise 20 kHz.
+    /// has nothing above 8 kHz, so [`LowLatency`] can't promise 20 kHz.
     #[must_use]
     pub const fn response(self, from: u32, to: u32) -> Response {
         let rate = if from < to { from } else { to } as f64;
