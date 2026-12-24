@@ -1,0 +1,19 @@
+[package]
+name = "recension-match"
+version = "0.0.0"
+edition = "2024"
+description = "Finds out which release on MusicBrainz an album is"
+repository = "https://github.com/ladysharkyshark/Recension"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+pathfinding = "4.18.0"
+recension-core = { path = "../core" }
+serde = { version = "1.0.230", features = ["derive"] }
+strsim = "0.11.1"
+
+[dev-dependencies]
+proptest = "1.12.0"
