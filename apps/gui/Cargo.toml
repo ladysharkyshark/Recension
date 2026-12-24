@@ -12,9 +12,12 @@ workspace = true
 [features]
 # Lets a script click around and take screenshots. See the docs of gpui-kit.
 driver = ["gpui-kit/driver"]
+# Scrolls through the albums, prints how long the frames took, and quits.
+measure = []
 
 [dependencies]
 gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "assets", "x11"] }
+image = { version = "0.25.10", default-features = false }
 recension-engine = { path = "../../crates/engine" }
 
 [dev-dependencies]

@@ -74,6 +74,12 @@ impl Engine {
         Ok(Self { config })
     }
 
+    /// The settings.
+    #[must_use]
+    pub const fn config(&self) -> &Config {
+        &self.config
+    }
+
     /// The library as of the last scan. It's empty before the first one.
     ///
     /// This only uses the index, so it works while the library isn't mounted.
