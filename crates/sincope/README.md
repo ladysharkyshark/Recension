@@ -2,7 +2,33 @@
 
 Sample rate conversion for fixed ratios in pure Rust, with filters built at compile time.
 
-It has no dependencies, needs no operating system and is meant to be fast. It can convert audio already, but the friendly interface is still missing.
+```rust
+let mut resampler = Resampler::<44_100, 48_000>::new();
+
+let mut output = vec![0.0; resampler.output_len(input.len())];
+let progress = resampler.process(&input, &mut output);
+resampler.finish(&mut output[progress.written..]);
+```
+
+It has no dependencies, needs no operating system and is meant to be fast. It isn't published yet.
+
+- `Resampler<44_100, 48_000, Full>` is cleaner above 20 kHz, and slower
+- `Channels` converts stereo and more
+- `convert!` adds other rates and qualities:
+
+```rust
+convert! {
+    /// For speech recognition.
+    pub struct Speech: Full;
+
+    48_000 => 8_000;
+    32_000 => 16_000;
+}
+
+let mut resampler = Resampler::<32_000, 16_000, Speech>::new();
+```
+
+More about it:
 
 - [How it works](docs/maths.md): the maths, with diagrams
 - [Design](docs/design.md): the layers, and what was decided
@@ -10,7 +36,7 @@ It has no dependencies, needs no operating system and is meant to be fast. It ca
 
 ## Speed
 
-With a filter that is clean up to 20 kHz, sincope is faster than soxr. With one as steep as soxr's HQ setting, it is as fast from 44.1 to 48 kHz, and slower from 96 to 48 kHz. See [the measurements](docs/from-dasp-fixed.md#speed-next-to-soxr).
+`Fast` is quicker than soxr with an equally relaxed filter. `Full` is as fast as soxr's HQ setting from 44.1 to 48 kHz, and slower from 96 to 48 kHz. See [the measurements](docs/from-dasp-fixed.md#speed-next-to-soxr).
 
 ## Benchmarks
 

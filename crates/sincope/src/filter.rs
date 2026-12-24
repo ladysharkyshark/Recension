@@ -83,16 +83,34 @@ impl Response {
         );
 
         let transition = 2.0 * PI * (self.stopband - self.passband) / sample_rate;
-        let attenuation = self.target();
-        let length = (attenuation - 7.95) / (2.285 * transition);
+        let mut attenuation = self.target();
+        let mut half_width = kaiser_half_width(attenuation, transition);
+        // The estimate gets worse for short filters. Tested on about 800 of them,
+        // this is enough.
+        if half_width < 40.0 {
+            attenuation += 3.0;
+            half_width = kaiser_half_width(attenuation, transition);
+        }
 
         WindowedSinc {
             // Halfway is (passband + stopband) / 2, and Nyquist is half the rate.
             bandwidth: (self.passband + self.stopband) / sample_rate,
-            half_width: length / 2.0,
+            // Ending exactly on a sample makes the result several dB better.
+            half_width: round_up(half_width) as f64,
             window: Window::kaiser(attenuation),
         }
     }
+}
+
+/// Kaiser's estimate, for one side of the filter.
+const fn kaiser_half_width(attenuation: f64, transition: f64) -> f64 {
+    (attenuation - 7.95) / (2.285 * transition) / 2.0
+}
+
+/// `f64::ceil`, but `const`.
+const fn round_up(x: f64) -> usize {
+    let whole = x as usize;
+    if whole as f64 == x { whole } else { whole + 1 }
 }
 
 /// A low-pass filter: the ideal `sinc` curve, faded out by a [`Window`].
@@ -125,15 +143,15 @@ impl WindowedSinc {
         self.bandwidth * sinc(self.bandwidth * t) * self.window.weight(t / self.half_width)
     }
 
+    /// [`at`](Self::at) times some constant, for tables.
+    pub(crate) const fn unscaled_at(&self, t: f64) -> f64 {
+        sinc(self.bandwidth * t) * self.window.unscaled(t / self.half_width)
+    }
+
     /// The whole number of input samples needed to each side of the centre.
     #[must_use]
     pub const fn reach(&self) -> usize {
-        let whole = self.half_width as usize;
-        if whole as f64 == self.half_width {
-            whole
-        } else {
-            whole + 1
-        }
+        round_up(self.half_width)
     }
 
     /// The number of input samples needed for each output sample.
@@ -199,7 +217,8 @@ mod tests {
             attenuation: 125.0,
         }
         .design(44_100.0);
-        assert!((strict.half_width / FILTER.half_width - 2.0).abs() < 1e-9);
+        // Half the room needs twice the length, apart from rounding.
+        assert!((strict.half_width / FILTER.half_width - 2.0).abs() < 0.05);
     }
 
     #[test]

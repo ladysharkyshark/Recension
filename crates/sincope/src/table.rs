@@ -62,8 +62,19 @@ impl<const ROWS: usize, const TAPS: usize> Table<ROWS, TAPS> {
 
         let mut rows = [[0.0; TAPS]; ROWS];
         let mut row = 0;
-        while row < ROWS {
+        while row <= ROWS / 2 {
             rows[row] = Self::build_row(filter, row as f64 / ROWS as f64);
+            row += 1;
+        }
+        // Being a quarter of the way there from the left is the same as three
+        // quarters from the right. So the other half of the rows are mirrored,
+        // which halves the compile time.
+        while row < ROWS {
+            let mut tap = 0;
+            while tap < TAPS {
+                rows[row][tap] = rows[ROWS - row][TAPS - 1 - tap];
+                tap += 1;
+            }
             row += 1;
         }
         Self { rows }
@@ -77,7 +88,7 @@ impl<const ROWS: usize, const TAPS: usize> Table<ROWS, TAPS> {
         while tap < TAPS {
             // How far this input sample is from the output.
             let distance = tap as f64 - Self::BEFORE as f64 - fraction;
-            exact[tap] = filter.at(distance);
+            exact[tap] = filter.unscaled_at(distance);
             sum += exact[tap];
             tap += 1;
         }
@@ -137,7 +148,8 @@ impl<const PAIRS: usize> HalfBand<PAIRS> {
     pub const fn new(filter: &WindowedSinc) -> Self {
         assert!(
             filter.bandwidth == 0.5,
-            "the passband and stopband must add up to half the sample rate"
+            "halving needs a passband and stopband that add up to half the sample rate. \
+             In `convert!`, use `Folding::AbovePassband` as in `Fast`, or leave out `halve`"
         );
         assert!(
             PAIRS >= filter.pairs(),
@@ -145,10 +157,10 @@ impl<const PAIRS: usize> HalfBand<PAIRS> {
         );
 
         let mut exact = [0.0; PAIRS];
-        let mut sum = filter.at(0.0);
+        let mut sum = filter.unscaled_at(0.0);
         let mut pair = 0;
         while pair < PAIRS {
-            exact[pair] = filter.at((2 * pair + 1) as f64);
+            exact[pair] = filter.unscaled_at((2 * pair + 1) as f64);
             sum += 2.0 * exact[pair];
             pair += 1;
         }
@@ -163,7 +175,7 @@ impl<const PAIRS: usize> HalfBand<PAIRS> {
             pair += 1;
         }
         Self {
-            centre: (filter.at(0.0) / sum) as f32,
+            centre: (filter.unscaled_at(0.0) / sum) as f32,
             weights,
         }
     }
@@ -188,6 +200,18 @@ mod tests {
         for index in 0..160 {
             let sum: f64 = TABLE.row(index).iter().copied().map(f64::from).sum();
             assert!((sum - 1.0).abs() < 1e-7, "row {index} adds up to {sum}");
+        }
+    }
+
+    /// Half of the rows are copied from the other half, so compare with the curve.
+    #[test]
+    fn every_row_follows_the_curve() {
+        for index in 0..160 {
+            for (tap, &weight) in TABLE.row(index).iter().enumerate() {
+                let before = Table::<160, TAPS>::BEFORE as f64;
+                let distance = tap as f64 - before - index as f64 / 160.0;
+                assert!((f64::from(weight) - FILTER.at(distance)).abs() < 2e-7);
+            }
         }
     }
 
@@ -246,10 +270,10 @@ mod tests {
         static FULL: Table<1, { HALF.taps() }> = Table::new(&HALF);
         static SPLIT: HalfBand<PAIRS> = HalfBand::new(&HALF);
         let centre = Table::<1, { HALF.taps() }>::BEFORE;
-        assert_eq!(SPLIT.centre, FULL.row(0)[centre]);
+        assert!((SPLIT.centre - FULL.row(0)[centre]).abs() < 1e-7);
         for (pair, weight) in SPLIT.weights.iter().enumerate() {
             if let Some(expected) = FULL.row(0).get(centre + 2 * pair + 1) {
-                assert!((weight - expected).abs() < 1e-8, "pair {pair}");
+                assert!((weight - expected).abs() < 1e-7, "pair {pair}");
             }
         }
     }

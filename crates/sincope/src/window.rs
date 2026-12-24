@@ -72,6 +72,14 @@ impl Window {
     /// Always 0 outside of that range.
     #[must_use]
     pub const fn weight(self, t: f64) -> f64 {
+        self.unscaled(t) / self.unscaled(0.0)
+    }
+
+    /// [`weight`](Self::weight) times some constant.
+    ///
+    /// For Kaiser, the constant takes as long to compute as the weight itself.
+    /// Tables divide by the sum of their weights anyway, so they don't need it.
+    pub(crate) const fn unscaled(self, t: f64) -> f64 {
         if t.abs() > 1.0 {
             return 0.0;
         }
@@ -85,10 +93,7 @@ impl Window {
                     + 0.14128 * cos_pi(2.0 * t)
                     + 0.01168 * cos_pi(3.0 * t)
             }
-            Self::Kaiser { beta } => {
-                let square = beta * beta;
-                bessel_i0_sqrt(square * (1.0 - t * t)) / bessel_i0_sqrt(square)
-            }
+            Self::Kaiser { beta } => bessel_i0_sqrt(beta * beta * (1.0 - t * t)),
         }
     }
 }
