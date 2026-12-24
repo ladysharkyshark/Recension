@@ -7,9 +7,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::stepper::{Stepper, StepperItem};
 use gpui_kit::component::{ActiveTheme, Disableable, Sizable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
@@ -476,20 +475,18 @@ impl MainWindow {
     /// Where we are, for the toolbar.
     pub fn render_import_steps(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let current = self.importing.step;
-        let steps = Step::ALL.map(|step| {
-            StepperItem::new()
-                .disabled(step > current || current == Step::Run || self.importing.is_busy())
-                .child(div().text_sm().child(step.title()))
-        });
-        div().w(px(560.)).flex_shrink(1.).min_w_0().child(
-            Stepper::new("import-steps")
+        let is_fixed = current == Step::Run || self.importing.is_busy();
+        let steps = Step::ALL.into_iter().enumerate().map(|(index, step)| {
+            Button::new(("import-step", index))
+                .label(format!("{}. {}", index + 1, step.title()))
                 .small()
-                .selected_index(current as usize)
-                .items(steps)
-                .on_click(cx.listener(|this, step: &usize, _, cx| {
-                    this.go_to_import_step(Step::ALL[*step], cx);
-                })),
-        )
+                .map(|button| match step == current {
+                    true => button.secondary(),
+                    false => button.ghost().disabled(step > current || is_fixed),
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.go_to_import_step(step, cx)))
+        });
+        h_flex().gap_1().children(steps)
     }
 
     pub fn render_import(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -659,6 +656,9 @@ fn plan_status(album: &Album, status: &Status) -> (SharedString, bool) {
         Status::Undecided(questions) => {
             let count = recension_engine::core::text::count(questions.len(), "question");
             (count.into(), true)
+        }
+        Status::Ready if !album.is_confirmed && album.matches.verdict.needs_attention() => {
+            ("Check the release".into(), true)
         }
         Status::Ready if album.unanswered.is_empty() => ("Ready".into(), false),
         Status::Ready => ("Ready, but something is missing".into(), false),

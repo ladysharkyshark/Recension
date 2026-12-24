@@ -31,6 +31,8 @@ the Cover Art Archive if they have none. High sample rates become 44.1 or 48 kHz
 other lossy songs only get new tags. Your files stay where they are, unless you run
 `recension config trash-originals true`.
 
+In the window, drop folders anywhere to get to the same steps, one page after the other.
+
 If something interrupts an import, the next one finishes it first.
 
 For the phone, songs become Opus files and covers become AVIF files:

@@ -546,6 +546,10 @@ fn saves_settings(cx: &mut TestAppContext) {
     let mut tester = Tester::open(&setup, cx);
     tester.click("settings");
     assert!(!tester.has("search"));
+    tester.with(|window, cx| {
+        let down = ScrollDelta::Pixels(point(px(0.), px(-900.)));
+        window.scroll("trash-them", down, cx);
+    });
     tester.click("dark");
     let is_dark = tester.cx.read(|cx| cx.theme().is_dark());
     assert!(is_dark);

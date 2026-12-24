@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 
 use recension_engine::core::names::DEFAULT_TEMPLATE;
 use recension_testkit::flac::Flac;
-use recension_testkit::musicbrainz::{FIRST, GROUP, SECOND, album, save_answers};
+use recension_testkit::musicbrainz::{FIRST, SECOND, album, save_answers, write_new_album};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -469,7 +469,7 @@ fn new_music() -> Home {
     let home = homogenic();
     fs::remove_dir_all(home.path().join("music/H")).unwrap();
     home.write("music/other.flac", &Flac::default().build());
-    musicbrainz::write_new_album(&home.path().join("new music"));
+    write_new_album(&home.path().join("new music"));
     home
 }
 
