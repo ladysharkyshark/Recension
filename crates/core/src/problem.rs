@@ -1,5 +1,7 @@
 //! What is missing or wrong.
 
+use std::fmt;
+
 use crate::tags::{Key, Tags};
 use crate::track::Track;
 
@@ -55,6 +57,19 @@ impl ProblemKind {
         Self::Tags,
         Self::Unreadable,
     ];
+
+    /// The word for it in commands.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Lyrics => "lyrics",
+            Self::Cover => "cover",
+            Self::MusicBrainz => "mbid",
+            Self::Format => "format",
+            Self::Tags => "tags",
+            Self::Unreadable => "unreadable",
+        }
+    }
 }
 
 impl Problem {
@@ -68,6 +83,23 @@ impl Problem {
             Self::NonstandardFormat => ProblemKind::Format,
             Self::MissingTag(_) | Self::StrayId3 | Self::MalformedTags => ProblemKind::Tags,
         }
+    }
+}
+
+impl fmt::Display for Problem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoLyrics => "no lyrics",
+            Self::UnsyncedLyrics => "unsynced lyrics",
+            Self::NoCover => "no cover",
+            Self::EmbeddedCoverOnly => "no cover file, only embedded",
+            Self::NoRecordingId => "no recording ID",
+            Self::NoAlbumId => "no album ID",
+            Self::NonstandardFormat => "needs converting",
+            Self::MissingTag(key) => return write!(f, "no {}", key.names()[0]),
+            Self::StrayId3 => "ID3 tags in a FLAC file",
+            Self::MalformedTags => "damaged tags",
+        })
     }
 }
 

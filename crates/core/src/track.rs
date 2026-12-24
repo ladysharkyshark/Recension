@@ -1,5 +1,6 @@
 //! What we know about one audio file.
 
+use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -83,5 +84,65 @@ impl Audio {
             || (self.codec == Codec::Flac
                 && self.bit_depth == Some(16)
                 && matches!(self.sample_rate, 44_100 | 48_000))
+    }
+}
+
+/// Like `FLAC, 16-bit, 44.1 kHz, stereo`.
+impl fmt::Display for Audio {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}", self.codec)?;
+        if let Some(depth) = self.bit_depth {
+            write!(f, ", {depth}-bit")?;
+        }
+        write!(f, ", {} kHz, ", f64::from(self.sample_rate) / 1000.0)?;
+        match self.channels {
+            1 => f.write_str("mono"),
+            2 => f.write_str("stereo"),
+            channels => write!(f, "{channels} channels"),
+        }
+    }
+}
+
+impl fmt::Display for Codec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Flac => "FLAC",
+            Self::Alac => "ALAC",
+            Self::Pcm => "PCM",
+            Self::WavPack => "WavPack",
+            Self::MonkeysAudio => "Monkey's Audio",
+            Self::Dsd => "DSD",
+            Self::Mp3 => "MP3",
+            Self::Aac => "AAC",
+            Self::Opus => "Opus",
+            Self::Vorbis => "Vorbis",
+            Self::Speex => "Speex",
+            Self::Musepack => "Musepack",
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describes_the_sound() {
+        let mut audio = Audio {
+            codec: Codec::Flac,
+            sample_rate: 44_100,
+            bit_depth: Some(16),
+            channels: 2,
+            duration: Duration::ZERO,
+            md5: None,
+            has_picture: false,
+            has_stray_id3: false,
+        };
+        assert_eq!(audio.to_string(), "FLAC, 16-bit, 44.1 kHz, stereo");
+        audio.codec = Codec::Opus;
+        audio.sample_rate = 48_000;
+        audio.bit_depth = None;
+        audio.channels = 6;
+        assert_eq!(audio.to_string(), "Opus, 48 kHz, 6 channels");
     }
 }
