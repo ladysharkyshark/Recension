@@ -107,10 +107,20 @@ impl Profile {
     }
 
     /// The filter for converting `from` one rate `to` another, in Hz.
+    ///
+    /// # Panics
+    ///
+    /// If the lower rate can't hold the whole passband. For example, 16 kHz audio
+    /// has nothing above 8 kHz, so [`Fast`] can't promise 20 kHz.
     #[must_use]
     pub const fn response(self, from: u32, to: u32) -> Response {
         let rate = if from < to { from } else { to } as f64;
         let passband = self.passband(rate);
+        assert!(
+            passband < rate / 2.0,
+            "this quality keeps higher frequencies than the lower sample rate can hold. \
+             Use a lower passband, or one relative to the rate, as in `Full`"
+        );
         Response {
             passband,
             stopband: match self.folding {

@@ -6,11 +6,22 @@ use common::{Random, assert_chunks_make_no_difference, assert_close, convert, me
 use sincope::{Channels, Fast, Full, Resampler, convert::Convert, quality::Quality};
 use std::f64::consts::PI;
 
+sincope::convert! {
+    /// Made with the macro, from outside of the crate.
+    struct Speech: Full;
+
+    32_000 => 16_000;
+    48_000 => 32_000;
+}
+
 /// Calls `$check::<FROM, TO, Quality>()` for all of them.
 macro_rules! for_all {
     ($check:ident) => {
         for_all!($check, Fast);
         for_all!($check, Full);
+        $check::<48_000, 16_000, Full>();
+        $check::<32_000, 16_000, Speech>();
+        $check::<48_000, 32_000, Speech>();
     };
     ($check:ident, $quality:ty) => {
         $check::<44_100, 48_000, $quality>();

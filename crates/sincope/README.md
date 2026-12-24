@@ -14,7 +14,19 @@ It has no dependencies, needs no operating system and is meant to be fast. It is
 
 - `Resampler<44_100, 48_000, Full>` is cleaner above 20 kHz, and slower
 - `Channels` converts stereo and more
-- `convert!` adds other rates and qualities
+- `convert!` adds other rates and qualities:
+
+```rust
+convert! {
+    /// For speech recognition.
+    pub struct Speech: Full;
+
+    48_000 => 8_000;
+    32_000 => 16_000;
+}
+
+let mut resampler = Resampler::<32_000, 16_000, Speech>::new();
+```
 
 More about it:
 
