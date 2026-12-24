@@ -23,6 +23,10 @@ import time
 from pathlib import Path
 
 
+# How many libraries to interrupt, and how often each.
+ROUNDS, KILLS = 3, 5
+
+
 def files(folder):
     paths = sorted(path for path in folder.rglob("*") if path.is_file())
     return {
@@ -57,7 +61,9 @@ def main():
     before = files(new)
 
     def start(folder, *arguments):
-        environment = {"HOME": str(folder), "PATH": os.environ["PATH"]}
+        # Otherwise it would find the real settings.
+        environment = {name: value for name, value in os.environ.items()
+                       if not name.startswith("XDG_")} | {"HOME": str(folder)}
         with open(folder / "log.txt", "ab") as log:
             return subprocess.Popen(
                 [program, "import", *arguments, str(new)],
@@ -71,6 +77,9 @@ def main():
     print(f"The import took {duration:.1f} s and ended with {code}.")
     result = files(first / "music")
     print(f"{len(before)} files in, {len(result)} files out.")
+    if not result:
+        print(f"PROBLEM: nothing was imported, see {first / 'log.txt'}")
+        return True
 
     problems = []
     if files(new) != before:
@@ -87,33 +96,41 @@ def main():
     print(f"FLAC songs: {same} sound the same, {converted} are converted.")
 
     # With the saved answers, most of the time goes to the files.
-    second = home(work, "second", cache=first)
+    timed = home(work, "timed", cache=first)
+    started = time.monotonic()
+    start(timed, "--yes").wait()
+    duration = time.monotonic() - started
+    print(f"With saved answers it took {duration:.1f} s.")
+
     kills = 0
-    while True:
-        process = start(second, "--yes")
-        try:
-            process.wait(timeout=random.uniform(0.2, max(1.0, duration / 3)) + kills * 0.3)
-            if kills >= 5:
-                break
-            # It was done before we could stop it. Try the next one anyway.
+    for number in range(ROUNDS):
+        second = home(work, f"killed-{number}", cache=first)
+        for _ in range(KILLS):
+            process = start(second, "--yes")
+            try:
+                process.wait(timeout=random.uniform(0, duration))
+                break  # It was done before we could stop it.
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
             kills += 1
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
-            kills += 1
-        hidden = second / "music/.recension-unfinished"
-        print(f"Kill {kills}: {len(files(second / 'music'))} files, "
-              f"{'something unfinished' if hidden.exists() else 'nothing unfinished'}")
-    after = files(second / "music")
-    if after != result:
-        different = {name for name in after.keys() | result.keys()
-                     if after.get(name) != result.get(name)}
-        problems.append(f"the interrupted import has other files: {sorted(different)[:20]}")
+            hidden = second / "music/.recension-unfinished"
+            print(f"Killed: {len(files(second / 'music'))} files, "
+                  f"{'something unfinished' if hidden.exists() else 'nothing unfinished'}")
+        # Whatever is left has to work without interruptions.
+        start(second, "--yes").wait()
+        after = files(second / "music")
+        if after != result:
+            different = {name for name in after.keys() | result.keys()
+                         if after.get(name) != result.get(name)}
+            problems.append(f"{second.name} has other files: {sorted(different)[:20]}")
+        leftovers = files(second / ".local/state/recension/import")
+        if leftovers:
+            problems.append(f"{len(leftovers)} files are left in {second.name}'s work folder")
+    if kills == 0:
+        problems.append("no import was killed, so this didn't test any interruption")
     if files(new) != before:
         problems.append("the originals have changed after the interruptions")
-    leftovers = files(second / ".local/state/recension/import")
-    if leftovers:
-        problems.append(f"{len(leftovers)} files are left in the work folder")
 
     for problem in problems:
         print(f"PROBLEM: {problem}")
