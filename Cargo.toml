@@ -13,7 +13,7 @@ undocumented_unsafe_blocks = "deny"
 [profile.test.package.sincope]
 opt-level = 2
 
-# Until the author releases this fix: https://github.com/ladysharkyshark/musicbrainz-api/tree/keep-pace-when-busy
+# Until the author releases this fix: https://github.com/ladysharkyshark/musicbrainz-api/tree/odd-global-pauses
 # It asks again at another moment when MusicBrainz is busy, which is much faster.
 [patch.crates-io]
-musicbrainz-api = { git = "https://github.com/ladysharkyshark/musicbrainz-api", rev = "2b0ec53b67579ec364611a8aa967d3db211cad82" }
+musicbrainz-api = { git = "https://github.com/ladysharkyshark/musicbrainz-api", rev = "228d33d9f9b2139c87054d5c06d13c35bba58e22" }
