@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use proptest::prelude::*;
-use recension_core::library::{Album, Filter, Library, Unreadable};
+use recension_core::library::{Album, Artist, Filter, Library, Unreadable};
 use recension_core::problem::{Problem, ProblemKind};
 use recension_core::tags::{Entry, Key, Tags};
 use recension_core::track::{Audio, Codec, Track};
@@ -229,6 +229,111 @@ mod albums {
     }
 }
 
+mod artists {
+    use super::*;
+
+    /// Names with the positions of their albums and tracks.
+    fn summary(artists: &[Artist]) -> Vec<(Option<&str>, &[usize], &[usize])> {
+        artists
+            .iter()
+            .map(|a| (a.name.as_deref(), &a.albums[..], &a.tracks[..]))
+            .collect()
+    }
+
+    fn names(artists: &[Artist]) -> Vec<Option<&str>> {
+        artists
+            .iter()
+            .map(|artist| artist.name.as_deref())
+            .collect()
+    }
+
+    #[test]
+    fn guests_only_have_their_own_tracks() {
+        let library = library(
+            vec![
+                track(
+                    "a/1.flac",
+                    &[
+                        ("ALBUM", "A"),
+                        ("ALBUMARTIST", "Massive Attack"),
+                        ("ARTIST", "Massive Attack"),
+                        ("TRACKNUMBER", "1"),
+                    ],
+                ),
+                track(
+                    "a/2.flac",
+                    &[
+                        ("ALBUM", "A"),
+                        ("ALBUMARTIST", "Massive Attack"),
+                        ("ARTIST", "Massive Attack feat. Horace Andy"),
+                        ("ARTISTS", "Massive Attack"),
+                        ("ARTISTS", "Horace Andy"),
+                        ("TRACKNUMBER", "2"),
+                    ],
+                ),
+            ],
+            &[],
+        );
+        assert_eq!(
+            summary(&library.album_artists()),
+            [(Some("Massive Attack"), &[0][..], &[0, 1][..])]
+        );
+        assert_eq!(
+            summary(&library.track_artists()),
+            [
+                (Some("Horace Andy"), &[0][..], &[1][..]),
+                (Some("Massive Attack"), &[0][..], &[0, 1][..]),
+            ]
+        );
+    }
+
+    #[test]
+    fn joined_names_stay_whole() {
+        let song = track("1.flac", &[("ARTIST", "Simon & Garfunkel")]);
+        let library = library(vec![song], &[]);
+        assert_eq!(names(&library.track_artists()), [Some("Simon & Garfunkel")]);
+    }
+
+    #[test]
+    fn spellings_of_one_name_are_one_artist() {
+        let by = |path, album, artist| {
+            track(
+                path,
+                &[("ALBUM", album), ("ARTISTS", artist), ("ARTIST", artist)],
+            )
+        };
+        let library = library(
+            vec![by("a/1.flac", "A", "Björk"), by("b/1.flac", "B", "BJORK")],
+            &[],
+        );
+        let expected = [(Some("Björk"), &[0, 1][..], &[0, 1][..])];
+        assert_eq!(summary(&library.album_artists()), expected);
+        assert_eq!(summary(&library.track_artists()), expected);
+    }
+
+    #[test]
+    fn both_lists_sort_the_beatles_under_b() {
+        let song = |path, artist, sort| {
+            let fields = [("ALBUM", path), ("ARTIST", artist), ("ALBUMARTIST", artist)];
+            let mut song = track(path, &fields);
+            song.tags.push("ALBUMARTISTSORT", sort);
+            song
+        };
+        let library = library(
+            vec![
+                song("1.flac", "The Beatles", "Beatles, The"),
+                song("2.flac", "Caribou", ""),
+                song("3.flac", "ABBA", "ABBA"),
+                track("4.flac", &[]),
+            ],
+            &[],
+        );
+        let expected = [Some("ABBA"), Some("The Beatles"), Some("Caribou"), None];
+        assert_eq!(names(&library.album_artists()), expected);
+        assert_eq!(names(&library.track_artists()), expected);
+    }
+}
+
 mod problems {
     use super::*;
 
@@ -379,6 +484,21 @@ mod finding {
         assert_eq!(counts("broken", None), [0, 0, 1]);
     }
 
+    /// Its name in the list of artists isn't always how the track credits it.
+    #[test]
+    fn finds_every_artist_of_a_track() {
+        let fields = [
+            ("ARTIST", "Ms. Lauryn Hill"),
+            ("ARTISTS", "Lauryn Hill & Co"),
+        ];
+        let library = library(vec![track("1.flac", &fields)], &[]);
+        let found = library.find(Filter {
+            text: "co",
+            problem: None,
+        });
+        assert_eq!(found.tracks, [0]);
+    }
+
     #[test]
     fn filters_by_problem() {
         assert_eq!(counts("", Some(ProblemKind::Lyrics)), [2, 2, 0]);
@@ -406,6 +526,8 @@ fn any_track() -> impl Strategy<Value = Track> {
             let fields = [
                 ("ALBUM", album),
                 ("ALBUMARTIST", artist),
+                ("ARTISTS", album),
+                ("ARTISTS", id),
                 ("MUSICBRAINZ_ALBUMID", id),
                 ("TRACKNUMBER", number),
             ];
@@ -438,6 +560,23 @@ proptest! {
     }
 
     #[test]
+    fn every_track_has_an_artist(tracks in prop::collection::vec(any_track(), 0..30)) {
+        let library = library(tracks, &[]);
+        for artists in [library.album_artists(), library.track_artists()] {
+            let mut found = vec![false; library.tracks().len()];
+            for artist in &artists {
+                prop_assert!(artist.tracks.is_sorted_by(|a, b| a < b));
+                prop_assert!(artist.albums.is_sorted_by(|a, b| a < b));
+                for &track in &artist.tracks {
+                    found[track] = true;
+                    prop_assert!(artist.albums.contains(&library.tracks()[track].album));
+                }
+            }
+            prop_assert!(found.into_iter().all(|found| found));
+        }
+    }
+
+    #[test]
     fn the_order_of_files_does_not_matter(
         (tracks, shuffled) in prop::collection::btree_map(0..50, any_track(), 0..20)
             .prop_map(|tracks| {
@@ -454,5 +593,7 @@ proptest! {
     ) {
         let (one, other) = (library(tracks, &[]), library(shuffled, &[]));
         prop_assert_eq!(paths(&one), paths(&other));
+        prop_assert_eq!(one.album_artists(), other.album_artists());
+        prop_assert_eq!(one.track_artists(), other.track_artists());
     }
 }

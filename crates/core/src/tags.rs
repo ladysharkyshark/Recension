@@ -97,6 +97,9 @@ pub enum Key {
     Title,
     /// The track's artist, as one string.
     Artist,
+    /// The track's artists, with one name per value. Picard writes this next to
+    /// [`Artist`](Self::Artist).
+    Artists,
     /// The album's title.
     Album,
     /// The album's artist, as one string.
@@ -130,6 +133,7 @@ impl Key {
         match self {
             Self::Title => &["TITLE"],
             Self::Artist => &["ARTIST"],
+            Self::Artists => &["ARTISTS"],
             Self::Album => &["ALBUM"],
             Self::AlbumArtist => &["ALBUMARTIST", "ALBUM ARTIST"],
             Self::AlbumArtistSort => &["ALBUMARTISTSORT"],
