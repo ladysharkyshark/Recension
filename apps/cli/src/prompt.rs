@@ -17,6 +17,7 @@ const HELP: &str = "\
   p          count problems
   m [ID]     find the releases of all albums that have none, or of one album
   r ID LINK  choose an album's release, with a link from MusicBrainz
+  i FOLDER   bring new albums into the library, after asking
   y          update the lossy copy, after asking
   c          show the settings, or change one, like: c theme dark
   h          this list

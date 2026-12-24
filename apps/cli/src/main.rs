@@ -10,6 +10,7 @@ use clap::Parser;
 use recension_engine::config::{Config, Folders};
 
 mod command;
+mod import;
 mod interrupt;
 mod output;
 mod prompt;

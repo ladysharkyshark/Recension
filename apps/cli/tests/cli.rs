@@ -5,8 +5,9 @@ use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use recension_engine::core::names::DEFAULT_TEMPLATE;
 use recension_testkit::flac::Flac;
-use recension_testkit::musicbrainz::{FIRST, SECOND, album, save_answers};
+use recension_testkit::musicbrainz::{FIRST, GROUP, SECOND, album, save_answers};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -242,9 +243,10 @@ fn changes_settings() {
     let expected = |page, theme| {
         let library = library.display();
         format!(
-            "library        {library}\nfirst-page     {page}\ntheme          {theme}\n\
-             lossy-copy     -\nlossy-bitrate  96\n\
-             countries      US XW\n"
+            "library          {library}\nfirst-page       {page}\n\
+             theme            {theme}\nlossy-copy       -\nlossy-bitrate    96\n\
+             name-template    {DEFAULT_TEMPLATE}\ntrash-originals  false\n\
+             countries        US XW\n"
         )
     };
     assert_eq!(shown, expected("albums", "system"));
@@ -413,7 +415,7 @@ fn finds_releases_and_lets_you_choose() {
 fn prefers_the_countries_in_the_settings() {
     let home = homogenic();
     let settings = home.ask(&["config", "countries", "jp", "DE"]);
-    assert!(settings.contains("countries      JP DE\n"), "{settings}");
+    assert!(settings.contains("countries        JP DE\n"), "{settings}");
     assert!(home.ask(&["match"]).contains(", JP, CD"));
     let error = home.fail(&["config", "countries", "Japan"]);
     assert!(error.contains("two-letter codes"), "{error}");
@@ -460,4 +462,127 @@ fn explains_what_it_needs_to_match() {
         "{error}"
     );
     assert!(!home.run(&["release", "a1"]).status.success());
+}
+
+/// Two songs with lyrics and a cover, so that nothing has to go online.
+fn new_music() -> Home {
+    let home = homogenic();
+    fs::remove_dir_all(home.path().join("music/H")).unwrap();
+    home.write("music/other.flac", &Flac::default().build());
+    let samples = [100, -100].repeat(44_100);
+    let titles = ["Hunter", "Jóga"];
+    for (index, title) in titles.iter().enumerate() {
+        let tags = [
+            format!("TITLE={title}"),
+            format!("TRACKNUMBER={}", index + 1),
+            "ARTIST=Bjork".to_owned(),
+            "ALBUM=Homogenic".to_owned(),
+            format!("MUSICBRAINZ_RELEASEGROUPID={GROUP}"),
+        ];
+        let song = Flac::default().comments(tags).sound(&samples);
+        home.write(&format!("new music/{index}.flac"), &song.build());
+        let lyrics = format!("[00:00.10]{title}");
+        home.write(&format!("new music/{index}.lrc"), lyrics.as_bytes());
+    }
+    home.write("new music/cover.png", PNG);
+    home.write("new music/rip.log", b"all good");
+    home
+}
+
+/// The smallest picture.
+const PNG: &[u8] =
+    b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\
+    \x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0a\x49\x44\x41\
+    \x54\x78\x9c\x63\x60\x00\x00\x00\x02\x00\x01\x48\xaf\xa4\x71\x00\x00\x00\x00\x49\
+    \x45\x4e\x44\xae\x42\x60\x82";
+
+const NEW_FILES: [&str; 5] = [
+    "01 - Hunter.flac",
+    "01 - Hunter.lrc",
+    "02 - Jóga.flac",
+    "02 - Jóga.lrc",
+    "cover.png",
+];
+
+#[test]
+fn imports_after_asking() {
+    let home = new_music();
+    let album = home.path().join("music/Björk/Homogenic");
+    let plan = home.ask(&["import", "--dry-run", "~/new", "music"]);
+    assert!(plan.contains("1. Homogenic by Björk, 2 songs"), "{plan}");
+    assert!(plan.contains("check this: 2 editions"), "{plan}");
+    for name in NEW_FILES {
+        let line = format!("   new    Björk/Homogenic/{name}\n");
+        assert!(plan.contains(&line), "{line}{plan}");
+    }
+    assert!(plan.contains("tag    ARTIST: Bjork → Björk\n"), "{plan}");
+    assert!(
+        !plan.contains("BARCODE") && !plan.contains("MEDIA"),
+        "{plan}"
+    );
+    assert!(plan.contains("rip.log\n"), "{plan}");
+    assert!(plan.contains("1 album to import: 5 new files"), "{plan}");
+    let all = home.ask(&["import", "--dry-run", "--tags", "~/new music"]);
+    assert!(all.contains("tag    MEDIA: - → CD\n"), "{all}");
+
+    let (_, errors) = home.type_in("i ~/new music\nn\n");
+    assert_eq!(errors, "nothing changed\n");
+    assert!(!album.exists());
+
+    // Take the other edition instead.
+    let (out, errors) = home.type_in("i ~/new music\n1\n2\ny\n");
+    assert_eq!(errors, "", "{out}");
+    assert!(out.ends_with("Imported Homogenic\n"), "{out}");
+    let names = fs::read_dir(&album).unwrap();
+    let mut names: Vec<_> = names.map(|file| file.unwrap().file_name()).collect();
+    names.sort();
+    assert_eq!(names, NEW_FILES);
+    assert!(home.path().join("new music/0.flac").exists());
+    let albums = home.json(&["albums", "--json"]);
+    assert!(albums.to_string().contains(SECOND), "{albums}");
+}
+
+#[test]
+fn an_import_leaves_out_what_is_not_clear() {
+    let home = new_music();
+    let out = home.ask(&["import", "--yes", "~/new music"]);
+    assert!(out.ends_with("Imported Homogenic\n"), "{out}");
+    let output = home.run(&["import", "--yes", "~/new music"]);
+    assert!(!output.status.success());
+    let out = String::from_utf8(output.stdout).unwrap();
+    assert!(out.contains("? it's already in the library\n"), "{out}");
+
+    let (out, errors) = home.type_in("i ~/new music\nwhat\nr\ny\n");
+    assert_eq!(errors, "", "{out}");
+    assert!(out.contains("trash  Björk/Homogenic/cover.png"), "{out}");
+    assert!(out.ends_with("Imported Homogenic\n"), "{out}");
+    let trash = home.path().join(".local/share/Trash/files");
+    assert_eq!(fs::read_dir(trash).unwrap().count(), 5);
+}
+
+#[test]
+fn an_import_without_a_release_keeps_the_tags() {
+    let home = new_music();
+    fs::remove_file(home.path().join("new music/1.flac")).unwrap();
+    // A track is missing.
+    let error = home.fail(&["import", "--yes", "~/new music"]);
+    assert!(error.contains("nothing to import"), "{error}");
+    let (out, errors) = home.type_in("i ~/new music\no\ny\n");
+    assert_eq!(errors, "", "{out}");
+    let song = home.path().join("music/Bjork/Homogenic/01 - Hunter.flac");
+    assert!(song.exists(), "{out}");
+}
+
+#[test]
+fn explains_what_it_cannot_import() {
+    let home = new_music();
+    let error = home.fail(&["import", "~/music"]);
+    assert!(
+        error.contains("shares a folder with the library"),
+        "{error}"
+    );
+    assert!(home.fail(&["import", "~/none"]).contains("couldn't read"));
+    assert!(!home.run(&["import"]).status.success());
+    let out = home.ask(&["import", "--give-up"]);
+    assert_eq!(out, "Nothing is left of the interrupted import.\n");
 }

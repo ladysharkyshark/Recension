@@ -6,9 +6,9 @@ A music library manager in Rust, with a GUI and a CLI over one shared engine. Ea
 
 ## Trying it
 
-It can scan a library, show what's missing, find releases on MusicBrainz, and make a
-small copy for a phone.
-It doesn't change any music in the library yet.
+It can scan a library, show what's missing, find releases on MusicBrainz, import new
+albums, and make a small copy for a phone.
+It doesn't change any music that's in the library already, unless you replace an album.
 
 ```sh
 cargo install --path apps/cli
@@ -18,6 +18,20 @@ cargo install --path apps/gui
 `recension-gui` opens a window, which asks for your music folder the first time.
 `recension` opens a prompt, and `recension --help` lists the commands for scripts.
 There you set the folder with `recension config library /path/to/your/music`.
+
+New albums come into the library like this:
+
+```sh
+recension import --dry-run ~/Downloads/new  # shows every file and tag, and changes nothing
+recension import ~/Downloads/new            # asks before it does anything
+```
+
+They get tags, credits and genres from MusicBrainz, lyrics from lrcmux, and a cover from
+the Cover Art Archive if they have none. High sample rates become 44.1 or 48 kHz. MP3s and
+other lossy songs only get new tags. Your files stay where they are, unless you run
+`recension config trash-originals true`.
+
+If something interrupts an import, the next one finishes it first.
 
 For the phone, songs become Opus files and covers become AVIF files:
 

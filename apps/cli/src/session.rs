@@ -15,6 +15,7 @@ use recension_engine::scan::{Event, Options, Summary};
 use recension_engine::{Engine, Running};
 
 use crate::command::{Command, Id};
+use crate::import::{self, Mode};
 use crate::interrupt::Interrupt;
 use crate::output::{human, json};
 
@@ -40,6 +41,10 @@ impl Session {
             interrupt,
             library: None,
         })
+    }
+
+    pub const fn engine(&self) -> &Engine {
+        &self.engine
     }
 
     pub fn needs_first_scan(&self) -> anyhow::Result<bool> {
@@ -113,6 +118,29 @@ impl Session {
                 human::editions(out, &matched, false)?;
             }
             Command::Sync { dry_run, yes } => self.sync(dry_run, yes, out)?,
+            Command::Import {
+                folder,
+                dry_run,
+                yes,
+                tags,
+                give_up,
+            } => {
+                self.library = None;
+                if give_up {
+                    self.engine.give_up_import()?;
+                    writeln!(out, "Nothing is left of the interrupted import.")?;
+                    return Ok(());
+                }
+                let folder = self.folders.expand(folder.join(" ").into());
+                let mode = if dry_run {
+                    Mode::Show
+                } else if yes {
+                    Mode::Yes
+                } else {
+                    Mode::Ask
+                };
+                import::run(self, folder, mode, tags, out)?;
+            }
             Command::Config { change } => {
                 if let Some(change) = change {
                     let file = self.folders.config_file();
@@ -246,7 +274,7 @@ impl Session {
     }
 
     /// Shows the progress of something until it's done. Ctrl+C cancels it.
-    fn wait<E, T>(
+    pub fn wait<E, T>(
         &self,
         running: Running<E, T>,
         describe: impl Fn(&E) -> String,
@@ -272,7 +300,7 @@ impl Session {
     }
 }
 
-fn scan_progress(event: &Event) -> String {
+pub fn scan_progress(event: &Event) -> String {
     match event {
         Event::Listing { files } => format!("Found {files} files"),
         Event::Reading { done, total, .. } => format!("Read {done} of {total} files"),
@@ -291,15 +319,24 @@ fn matching_progress(event: &matching::Event) -> String {
 
 /// Asks a question. Anything but a yes is a no, including the end of the input.
 fn confirm(question: &str, out: &mut impl Write) -> io::Result<bool> {
-    write!(out, "{question} [y/N] ")?;
+    let answer = ask(&format!("{question} [y/N] "), out)?;
+    Ok(answer.is_some_and(|answer| is_yes(&answer)))
+}
+
+pub fn is_yes(answer: &str) -> bool {
+    answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes")
+}
+
+/// Asks for a line of text. Returns `None` at the end of the input.
+pub fn ask(question: &str, out: &mut impl Write) -> io::Result<Option<String>> {
+    write!(out, "{question}")?;
     out.flush()?;
     let mut answer = String::new();
-    io::stdin().read_line(&mut answer)?;
+    let size = io::stdin().read_line(&mut answer)?;
     if !answer.ends_with('\n') {
         writeln!(out)?;
     }
-    let answer = answer.trim();
-    Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
+    Ok((size > 0).then(|| answer.trim().to_owned()))
 }
 
 /// A line that keeps changing, if there's a terminal to show it on.

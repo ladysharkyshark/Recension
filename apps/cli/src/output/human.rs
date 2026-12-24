@@ -153,6 +153,8 @@ pub fn settings(out: &mut impl Write, config: &Config) -> io::Result<()> {
             &config.lossy_copy.as_deref().map_or("-".into(), path),
         ],
         ["lossy-bitrate", &config.lossy_bitrate.to_string()],
+        ["name-template", &config.name_template],
+        ["trash-originals", &config.trash_originals.to_string()],
         ["countries", &optional(Some(&config.countries.join(" ")))],
     ];
     table(out, settings.map(|row| row.map(str::to_owned)))
@@ -309,7 +311,7 @@ fn comparison(out: &mut impl Write, matched: &Matched, candidate: &Candidate) ->
     writeln!(out)
 }
 
-fn verdict(verdict: Verdict, is_chosen: bool) -> String {
+pub fn verdict(verdict: Verdict, is_chosen: bool) -> String {
     match verdict {
         Verdict::Kept(None) if is_chosen => "chosen by you".to_owned(),
         Verdict::Kept(None) => "this ID is in your files".to_owned(),
@@ -327,7 +329,7 @@ fn unreadable(out: &mut impl Write, library: &Library, found: &Matches) -> io::R
 }
 
 /// Prints rows with their columns lined up.
-fn table<const N: usize>(
+pub fn table<const N: usize>(
     out: &mut impl Write,
     rows: impl IntoIterator<Item = [String; N]>,
 ) -> io::Result<()> {
@@ -351,7 +353,7 @@ fn table<const N: usize>(
     Ok(())
 }
 
-fn path(path: &Path) -> String {
+pub fn path(path: &Path) -> String {
     match path.to_string_lossy() {
         text if text.is_empty() => ".".to_owned(),
         text => printable(&text),
@@ -359,7 +361,7 @@ fn path(path: &Path) -> String {
 }
 
 /// `-` if there's nothing.
-fn optional(text: Option<&str>) -> String {
+pub fn optional(text: Option<&str>) -> String {
     match text {
         None | Some("") => "-".to_owned(),
         Some(text) => text.to_owned(),

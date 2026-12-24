@@ -81,6 +81,8 @@ pub fn save_answers(folder: &Path) {
     let id = |id: &str| id.parse().unwrap();
     client(first.clone()).release(id(FIRST)).unwrap();
     client(second.clone()).release(id(SECOND)).unwrap();
+    client(first.clone()).credits(id(FIRST)).unwrap();
+    client(second.clone()).credits(id(SECOND)).unwrap();
     client(json!({"release-count": 2, "release-offset": 0, "releases": [first, second]}))
         .editions(GROUP.parse().unwrap())
         .unwrap();
