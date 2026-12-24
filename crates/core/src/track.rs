@@ -85,6 +85,39 @@ impl Audio {
                 && self.bit_depth == Some(16)
                 && matches!(self.sample_rate, 44_100 | 48_000))
     }
+
+    /// The FLAC file that this should become when it's imported, or `None` if its sound
+    /// can stay the way it is.
+    ///
+    /// Only rates that divide evenly are converted. Any other rate stays, so the result
+    /// isn't always [in the standard format](Self::is_standard_format).
+    #[must_use]
+    pub fn conversion(&self) -> Option<Conversion> {
+        if !self.codec.is_lossless() {
+            return None;
+        }
+        let conversion = Conversion {
+            sample_rate: match self.sample_rate {
+                88_200 | 176_400 => 44_100,
+                96_000 | 192_000 => 48_000,
+                other => other,
+            },
+            bit_depth: self.bit_depth.map_or(16, |depth| depth.min(16)),
+        };
+        let is_same = self.codec == Codec::Flac
+            && self.bit_depth == Some(conversion.bit_depth)
+            && self.sample_rate == conversion.sample_rate;
+        (!is_same).then_some(conversion)
+    }
+}
+
+/// The format of a new FLAC file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Conversion {
+    /// Samples per second.
+    pub sample_rate: u32,
+    /// Bits per sample, at most 16.
+    pub bit_depth: u8,
 }
 
 /// Like `FLAC, 16-bit, 44.1 kHz, stereo`.
@@ -144,5 +177,49 @@ mod tests {
         audio.bit_depth = None;
         audio.channels = 6;
         assert_eq!(audio.to_string(), "Opus, 48 kHz, 6 channels");
+    }
+
+    #[test]
+    fn converts_what_isnt_standard() {
+        let conversion = |codec, sample_rate, bit_depth| {
+            let audio = Audio {
+                codec,
+                sample_rate,
+                bit_depth,
+                channels: 2,
+                duration: Duration::ZERO,
+                md5: None,
+                has_picture: false,
+                has_stray_id3: false,
+            };
+            let conversion = audio.conversion()?;
+            Some((conversion.sample_rate, conversion.bit_depth))
+        };
+        for (rate, expected) in [
+            (44_100, None),
+            (48_000, None),
+            (32_000, None),
+            (88_200, Some((44_100, 16))),
+            (176_400, Some((44_100, 16))),
+            (96_000, Some((48_000, 16))),
+            (192_000, Some((48_000, 16))),
+        ] {
+            assert_eq!(conversion(Codec::Flac, rate, Some(16)), expected);
+        }
+        assert_eq!(
+            conversion(Codec::Flac, 44_100, Some(24)),
+            Some((44_100, 16))
+        );
+        assert_eq!(
+            conversion(Codec::Flac, 352_800, Some(24)),
+            Some((352_800, 16))
+        );
+        assert_eq!(
+            conversion(Codec::Alac, 44_100, Some(16)),
+            Some((44_100, 16))
+        );
+        assert_eq!(conversion(Codec::Pcm, 44_100, Some(8)), Some((44_100, 8)));
+        assert_eq!(conversion(Codec::Pcm, 44_100, None), Some((44_100, 16)));
+        assert_eq!(conversion(Codec::Mp3, 96_000, None), None);
     }
 }
