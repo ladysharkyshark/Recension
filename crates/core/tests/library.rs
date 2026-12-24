@@ -381,6 +381,21 @@ mod artists {
     }
 
     #[test]
+    fn artists_can_be_searched_by_name() {
+        let artist = |name: Option<&str>| Artist {
+            name: name.map(str::to_owned),
+            albums: vec![0],
+            tracks: vec![0],
+        };
+        let bjork = artist(Some("Björk Guðmundsdóttir"));
+        assert!(bjork.matches("gudmund BJORK"));
+        assert!(bjork.matches(""));
+        assert!(!bjork.matches("bjork trio"));
+        assert!(artist(None).matches(" "));
+        assert!(!artist(None).matches("a"));
+    }
+
+    #[test]
     fn spellings_of_one_name_are_one_artist() {
         let by = |path, album, artist| {
             track(

@@ -17,6 +17,7 @@ use image::{ImageFormat, Rgb, RgbImage};
 use recension_engine::Engine;
 use recension_engine::config::{Config, FirstPage, Theme};
 use recension_engine::core::library::AlbumOrder;
+use recension_engine::core::problem::ProblemKind;
 use recension_engine::scan::Options;
 use recension_testkit::flac::Flac;
 use tempfile::TempDir;
@@ -24,6 +25,7 @@ use tempfile::TempDir;
 use crate::info::Selected;
 use crate::main_window::MainWindow;
 use crate::rows::Rows;
+use crate::sidebar::Page;
 
 struct Setup {
     folder: TempDir,
@@ -226,9 +228,56 @@ fn lists_albums_tracks_and_unreadable_files(cx: &mut TestAppContext) {
     assert_eq!(tester.label("shown"), "3 tracks");
 
     tester.go_to("Unreadable");
-    assert_eq!(tester.rows(), ["broken.flac, not a supported audio file"]);
+    assert_eq!(tester.selected(), Some(Selected::Unreadable(0)));
+    assert_eq!(tester.label("shown"), "1 unreadable file");
     tester.go_to("Albums");
     assert_eq!(tester.rows(), [HOMOGENIC, DUMMY]);
+}
+
+#[gpui_kit::test]
+fn goes_through_problems_one_by_one(cx: &mut TestAppContext) {
+    let setup = setup();
+    let music = setup.folder.path().join("music");
+    write(
+        &music.join("Third/1.flac"),
+        &song("Portishead", "Third", "Silence"),
+    );
+    setup.engine.scan(Options::default()).finish().unwrap();
+    let mut tester = Tester::open(&setup.engine, cx);
+    tester.go_to("Lyrics");
+    // The first one is selected right away.
+    let dummy = Some(Selected::Album(1));
+    let third = Some(Selected::Album(2));
+    assert_eq!(tester.selected(), dummy);
+    assert_eq!(tester.label("queue-position"), "1 of 2");
+    let problem = tester.with(|window, _| {
+        let track = window.find(("track-to-fix", 0_usize));
+        track.label().unwrap_or_default().to_owned()
+    });
+    assert_eq!(problem, "No lyrics");
+
+    tester.click("next");
+    assert_eq!(tester.selected(), third);
+    // It's the last one.
+    tester.click("next");
+    assert_eq!(tester.selected(), third);
+    tester.click("previous");
+    assert_eq!(tester.selected(), dummy);
+    tester.with(|window, cx| window.click(("queue", 1_usize), cx));
+    assert_eq!(tester.selected(), third);
+    tester.with(|window, cx| window.press("up", cx));
+    assert_eq!(tester.selected(), dummy);
+
+    // Another problem starts with the same album if it has that too.
+    tester.click("next");
+    tester.go_to("Covers");
+    assert_eq!(tester.selected(), third);
+    tester.click("show-in-albums");
+    assert_eq!(tester.shelf().len(), 3);
+    assert_eq!(tester.selected(), third);
+
+    tester.go_to("Format");
+    assert!(tester.has("nothing-to-fix"));
 }
 
 #[gpui_kit::test]
@@ -236,16 +285,68 @@ fn combines_search_and_problems(cx: &mut TestAppContext) {
     let setup = scanned();
     let mut tester = Tester::open(&setup.engine, cx);
     tester.go_to("Lyrics");
-    assert_eq!(tester.rows(), [DUMMY]);
-
-    // The search box has the focus from the start.
+    assert_eq!(tester.selected(), Some(Selected::Album(1)));
     tester.with(|window, cx| {
         window.press("ctrl-f", cx);
         window.input("bjork", cx);
     });
-    assert_eq!(tester.rows(), [""; 0]);
+    assert!(tester.has("nothing-to-fix"));
     tester.go_to("Albums");
     assert_eq!(tester.rows(), [HOMOGENIC]);
+}
+
+#[gpui_kit::test]
+fn shows_the_albums_of_an_artist(cx: &mut TestAppContext) {
+    let setup = setup();
+    let music = setup.folder.path().join("music");
+    let tags = [
+        "ARTIST=Björk feat. Tricky",
+        "ARTISTS=Björk",
+        "ARTISTS=Tricky",
+        "ALBUMARTIST=Björk",
+        "ALBUM=Post",
+        "TITLE=Headphones",
+        "DATE=1995",
+    ];
+    let guest = Flac::default().comments(tags).build();
+    write(&music.join("Post/1.flac"), &guest);
+    setup.engine.scan(Options::default()).finish().unwrap();
+    let mut tester = Tester::open(&setup.engine, cx);
+    // This goes to the artist of the selected album.
+    tester.with(|window, cx| window.click(("album", 2_usize), cx));
+    tester.go_to("Artists");
+    assert_eq!(tester.shelf(), ["Dummy"]);
+    assert_eq!(tester.label("shown"), "2 artists");
+    tester.with(|window, cx| window.click(("artist-row", 0_usize), cx));
+    assert_eq!(tester.shelf(), ["Post", "Homogenic"]);
+    assert_eq!(tester.selected(), Some(Selected::Album(0)));
+    tester.with(|window, cx| window.click(("artist-row", 1_usize), cx));
+    assert_eq!(tester.shelf(), ["Dummy"]);
+    assert_eq!(tester.selected(), Some(Selected::Album(2)));
+
+    // Portishead stays selected, although there are more artists now.
+    tester.click("track-artists");
+    assert_eq!(tester.label("shown"), "3 artists");
+    assert_eq!(tester.shelf(), ["Dummy"]);
+    tester.with(|window, cx| window.press("ctrl-f", cx));
+    tester.with(|window, cx| window.input("tricky", cx));
+    assert_eq!(tester.label("shown"), "1 artist");
+    assert_eq!(tester.shelf(), ["Post"]);
+}
+
+#[gpui_kit::test]
+fn starts_with_the_chosen_page(cx: &mut TestAppContext) {
+    let setup = scanned();
+    let mut config = setup.engine.config().clone();
+    config.first_page = FirstPage::ToFix;
+    let engine = Engine::new(config).unwrap();
+    let mut tester = Tester::open(&engine, cx);
+    // Every kind that occurs does so once, and lyrics come first.
+    assert!(tester.has("to-fix"));
+    assert_eq!(
+        tester.cx.read(|cx| tester.view.read(cx).page),
+        Page::ToFix(ProblemKind::Lyrics)
+    );
 }
 
 #[gpui_kit::test]
@@ -260,7 +361,6 @@ fn shows_details(cx: &mut TestAppContext) {
     assert_eq!(tester.selected(), Some(Selected::Album(0)));
 
     tester.go_to("Unreadable");
-    tester.select_row(0);
     assert_eq!(tester.selected(), Some(Selected::Unreadable(0)));
 }
 

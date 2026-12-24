@@ -15,6 +15,7 @@ pub const WIDTH: Pixels = px(212.);
 /// What the middle of the window shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Page {
+    Artists,
     #[default]
     Albums,
     Tracks,
@@ -24,6 +25,7 @@ pub enum Page {
 impl Page {
     pub const fn title(self) -> &'static str {
         match self {
+            Self::Artists => "Artists",
             Self::Albums => "Albums",
             Self::Tracks => "Tracks",
             Self::ToFix(kind) => title(kind),
@@ -34,6 +36,7 @@ impl Page {
 impl MainWindow {
     pub fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let library = [
+            (Page::Artists, IconName::User, self.artists.all.len()),
             (
                 Page::Albums,
                 IconName::DiscAlbum,

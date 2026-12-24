@@ -12,8 +12,10 @@ use gpui_kit::{
 use recension_engine::config::{self, Config, Folders};
 use recension_engine::{Engine, Error};
 
+mod artists;
 mod covers;
 mod info;
+mod list;
 mod main_window;
 #[cfg(feature = "measure")]
 mod measure;
@@ -23,6 +25,7 @@ mod shelf;
 mod sidebar;
 #[cfg(test)]
 mod tests;
+mod to_fix;
 
 use main_window::MainWindow;
 
