@@ -9,8 +9,9 @@
 //! </div>
 
 use crate::{
+    fft,
     kernel::{self, HALVE_LANES, LANES},
-    table::{HalfBand, Table},
+    table::{HalfBand, Spectrum, Table},
 };
 
 /// How far a call to [`Stage::process`] got.
@@ -203,13 +204,7 @@ impl<const UP: usize, const DOWN: usize, const TAPS: usize> Stage for Polyphase<
 
     fn finish(&mut self, output: &mut [f32]) -> usize {
         let missing = self.count.missing();
-        let len = usize::try_from(missing).map_or(output.len(), |m| m.min(output.len()));
-
-        let mut done = 0;
-        while done < len {
-            done += self.run(&[0.0; TAPS], &mut output[done..len]).written;
-        }
-
+        let len = flush(self, Self::run, missing, output);
         self.count.written += len as u64;
         if missing == len as u64 {
             self.reset();
@@ -375,13 +370,7 @@ impl<const PAIRS: usize> Stage for Halve<PAIRS> {
 
     fn finish(&mut self, output: &mut [f32]) -> usize {
         let missing = self.count.missing();
-        let len = usize::try_from(missing).map_or(output.len(), |m| m.min(output.len()));
-
-        let mut done = 0;
-        while done < len {
-            done += self.run(&[0.0; 128], &mut output[done..len]).written;
-        }
-
+        let len = flush(self, Self::run, missing, output);
         self.count.written += len as u64;
         if missing == len as u64 {
             self.reset();
@@ -394,8 +383,115 @@ impl<const PAIRS: usize> Stage for Halve<PAIRS> {
     }
 }
 
+/// Room for the two blocks that [`Spectral`] converts at a time.
+const PAIR: usize = 2 * fft::LONGEST;
+
+/// Converts between simple ratios with a very steep filter.
+///
+/// It converts blocks of audio to frequencies, applies the filter there, and
+/// converts them back. Unlike with the other stages, a longer filter hardly takes
+/// more time.
+///
+/// <div>
+#[doc = include_str!("../docs/figures/blocks.svg")]
+/// </div>
+///
+/// It works on two blocks of up to 2560 samples at a time, so the output lags
+/// further behind than with the others, and it needs about 40 KB of stack space.
+#[derive(Clone, Debug)]
+pub struct Spectral<const UP: usize, const DOWN: usize> {
+    spectrum: &'static Spectrum<UP, DOWN>,
+    /// The next two blocks, and how much of them is there.
+    input: [f32; PAIR],
+    filled: usize,
+    /// Finished samples that haven't been written.
+    output: [f32; PAIR],
+    start: usize,
+    end: usize,
+    count: Count<UP, DOWN>,
+}
+
+impl<const UP: usize, const DOWN: usize> Spectral<UP, DOWN> {
+    /// Start a new stream.
+    #[must_use]
+    pub const fn new(spectrum: &'static Spectrum<UP, DOWN>) -> Self {
+        Self {
+            spectrum,
+            input: [0.0; PAIR],
+            // Silence before the first sample.
+            filled: spectrum.overlap,
+            output: [0.0; PAIR],
+            start: 0,
+            end: 0,
+            count: Count::new(),
+        }
+    }
+
+    /// Like [`Stage::process`], without counting the samples.
+    fn run(&mut self, input: &[f32], output: &mut [f32]) -> Progress {
+        let step = self.spectrum.step();
+        let full = Spectrum::<UP, DOWN>::INPUT + step;
+        let mut progress = Progress::default();
+        loop {
+            let ready = &self.output[self.start..self.end];
+            let output = &mut output[progress.written..];
+            let len = ready.len().min(output.len());
+            output[..len].copy_from_slice(&ready[..len]);
+            self.start += len;
+            progress.written += len;
+            if self.start < self.end {
+                return progress; // The output is full.
+            }
+
+            let input = &input[progress.consumed..];
+            let len = input.len().min(full - self.filled);
+            self.input[self.filled..][..len].copy_from_slice(&input[..len]);
+            self.filled += len;
+            progress.consumed += len;
+            if self.filled < full {
+                return progress;
+            }
+
+            (self.start, self.end) = (0, 2 * (step / DOWN * UP));
+            kernel::spectral::<UP, DOWN>(
+                self.spectrum,
+                &self.input[..full],
+                &mut self.output[..self.end],
+            );
+            self.input.copy_within(2 * step..full, 0);
+            self.filled = full - 2 * step;
+        }
+    }
+}
+
+impl<const UP: usize, const DOWN: usize> Stage for Spectral<UP, DOWN> {
+    fn output_len(&self, input: usize) -> usize {
+        Count::<UP, DOWN>::output_len(input)
+    }
+
+    fn process(&mut self, input: &[f32], output: &mut [f32]) -> Progress {
+        let progress = self.run(input, output);
+        self.count.add(progress);
+        progress
+    }
+
+    fn finish(&mut self, output: &mut [f32]) -> usize {
+        let missing = self.count.missing();
+        let len = flush(self, Self::run, missing, output);
+        self.count.written += len as u64;
+        if missing == len as u64 {
+            self.reset();
+        }
+        len
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new(self.spectrum);
+    }
+}
+
 /// Samples that [`Chain`] can hold on to between its stages.
-const BETWEEN: usize = 2048;
+const BETWEEN: usize = 4096;
 
 /// Two stages in a row.
 #[derive(Clone, Debug)]
@@ -483,6 +579,22 @@ impl<A: Stage, B: Stage> Stage for Chain<A, B> {
         (self.start, self.end) = (0, 0);
         self.finishing = false;
     }
+}
+
+/// Pass silence through `run` until the `missing` samples are out, or until
+/// `output` is full. Returns the number of samples written.
+fn flush<S>(
+    stage: &mut S,
+    run: impl Fn(&mut S, &[f32], &mut [f32]) -> Progress,
+    missing: u64,
+    output: &mut [f32],
+) -> usize {
+    let len = usize::try_from(missing).map_or(output.len(), |missing| missing.min(output.len()));
+    let mut written = 0;
+    while written < len {
+        written += run(stage, &[0.0; 256], &mut output[written..len]).written;
+    }
+    len
 }
 
 /// Counts samples, to know how many are still missing at the end.

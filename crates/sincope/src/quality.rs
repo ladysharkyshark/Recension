@@ -9,7 +9,9 @@
 //!
 //! - [`Fast`] keeps everything up to 20 kHz clean. Unwanted frequencies can end
 //!   up above that, where nearly nobody hears them.
-//! - [`Full`] allows no unwanted frequencies at all, at several times the work.
+//! - [`Full`] allows no unwanted frequencies at all. It works on large blocks,
+//!   so it needs more memory, and its output lags further behind. Halving the rate
+//!   takes longer than with [`Fast`]. Between 44.1 and 48 kHz, it is faster.
 //!
 //! You can write your own, and use [`convert!`](crate::convert!) to build its
 //! filters.
@@ -51,7 +53,7 @@ impl Quality for Fast {
     };
 }
 
-/// Clean everywhere, and slower.
+/// Clean everywhere, but with more delay.
 ///
 /// Keeps 90.7% of what the lower rate can hold: up to 20 kHz at 44.1 kHz, and
 /// 21.8 kHz at 48 kHz. From there it fades out, and nothing is mirrored.

@@ -505,6 +505,51 @@ fn original_window() -> io::Result<()> {
     plot.save("original-window.svg")
 }
 
+/// Two blocks of samples for the FFT, and which results are kept.
+fn blocks() -> io::Result<()> {
+    let mut plot = Plot::new(
+        "Every block overlaps the next one",
+        "Three overlapping blocks of input. The start and end of each block are wrong and dropped. The middles that are kept join up exactly.",
+        (0.0, 1.0),
+        (0.0, 1.0),
+    );
+    const EDGE: f64 = 45.0;
+    const KEPT: f64 = 160.0;
+    for (i, name) in ["block 1", "block 2", "block 3"].iter().enumerate() {
+        let i = i as f64;
+        let (x, y) = (20.0 + i * KEPT, 62.0 + i * 62.0);
+        for (from, width, fill, stroke, label) in [
+            (x, EDGE, "#f1f1f1", MUTED, "drop"),
+            (x + EDGE, KEPT, "#eef5fd", BLUE, "keep"),
+            (x + EDGE + KEPT, EDGE, "#f1f1f1", MUTED, "drop"),
+        ] {
+            writeln!(
+                plot.svg,
+                "<rect x=\"{from:.1}\" y=\"{y:.1}\" width=\"{width:.1}\" height=\"36\" fill=\"{fill}\" stroke=\"{stroke}\"/>"
+            )
+            .unwrap();
+            plot.raw_text(from + width / 2.0, y + 22.0, "middle", INK, "", label);
+        }
+        plot.raw_text(
+            x + 2.0 * EDGE + KEPT + 8.0,
+            y + 22.0,
+            "start",
+            MUTED,
+            "",
+            name,
+        );
+    }
+    plot.raw_text(
+        20.0 + EDGE,
+        270.0,
+        "start",
+        MUTED,
+        "",
+        "The parts to keep follow each other without a gap.",
+    );
+    plot.save("blocks.svg")
+}
+
 /// The filter that halves the rate, where every second weight is zero.
 fn half_band() -> io::Result<()> {
     let filter = WindowedSinc {
@@ -555,6 +600,7 @@ fn main() -> io::Result<()> {
     images()?;
     rows()?;
     half_band()?;
+    blocks()?;
     chunks()?;
     original_window()
 }

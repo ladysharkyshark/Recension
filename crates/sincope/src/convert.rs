@@ -5,10 +5,10 @@
 //!
 //! | From | To | |
 //! |---|---|---|
-//! | 44.1 kHz | 48 kHz | |
-//! | 48 kHz | 44.1 kHz | |
-//! | 88.2 or 176.4 kHz | 44.1 kHz | much faster |
-//! | 96 or 192 kHz | 48 kHz | much faster |
+//! | 44.1 kHz | 48 kHz | [`Full`] is fastest here |
+//! | 48 kHz | 44.1 kHz | [`Full`] is fastest here |
+//! | 88.2 or 176.4 kHz | 44.1 kHz | [`Fast`] is fastest here |
+//! | 96 or 192 kHz | 48 kHz | [`Fast`] is fastest here |
 //! | 48 kHz | 16 kHz | for speech, [`Full`] only |
 //!
 //! For others, see [`convert!`](crate::convert!).
@@ -81,7 +81,8 @@ impl<const FROM: u32, const TO: u32, Q: Convert<FROM, TO>> Resampler<FROM, TO, Q
     /// Convert as much as possible.
     ///
     /// Stops when `input` runs out or `output` is full, whichever is first. Chunks
-    /// can have any size, but from about 1300 samples it is fastest.
+    /// can have any size, but from about 1300 samples it is fastest. [`Full`] always
+    /// collects a few thousand samples before it writes any.
     pub fn process(&mut self, input: &[f32], output: &mut [f32]) -> Progress {
         self.stage.process(input, output)
     }
@@ -163,11 +164,22 @@ impl<const FROM: u32, const TO: u32, Q: Convert<FROM, TO>> fmt::Debug for Resamp
 /// It has to be a new type, because Rust doesn't let other crates add conversions
 /// to [`Fast`] and [`Full`].
 ///
-/// # Halving
+/// # Faster steps
 ///
-/// Exactly half the rate can be much faster, with `halve` at the end. It needs
-/// [`Folding::AbovePassband`](crate::quality::Folding::AbovePassband), as in
-/// [`Fast`]. A quarter works too, in two steps:
+/// By default, a conversion uses one table that works for any ratio. Often there
+/// is a faster way, which you can name at the end:
+///
+/// | Steps | For | |
+/// |---|---|---|
+/// | `halve` | half the rate | needs [`Folding::AbovePassband`], as in [`Fast`] |
+/// | `halve, halve` | a quarter | the same |
+/// | `sharp` | simple ratios, up to 147 to 160 | needs [`Folding::Nowhere`], as in [`Full`] |
+/// | `halve, sharp` | a quarter | the same |
+///
+/// With two steps, write the rate in between as well.
+///
+/// [`Folding::AbovePassband`]: crate::quality::Folding::AbovePassband
+/// [`Folding::Nowhere`]: crate::quality::Folding::Nowhere
 ///
 /// ```
 /// # use sincope::{Fast, convert};
@@ -176,6 +188,14 @@ impl<const FROM: u32, const TO: u32, Q: Convert<FROM, TO>> fmt::Debug for Resamp
 ///
 ///     96_000 => 48_000, halve;
 ///     192_000 => 96_000 => 48_000, halve, halve;
+/// }
+///
+/// # use sincope::Full;
+/// convert! {
+///     struct Steep: Full;
+///
+///     32_000 => 48_000, sharp;
+///     128_000 => 64_000 => 32_000, halve, sharp;
 /// }
 /// ```
 ///
@@ -278,6 +298,31 @@ macro_rules! convert {
         };
     };
 
+    ($quality:ty: $from:literal => $to:literal, sharp) => {
+        const _: () = {
+            $crate::convert!(@sharp SPECTRUM, Sharp, $from, $to,
+                <$quality as $crate::quality::Quality>::PROFILE.response($from, $to));
+
+            impl $crate::convert::Convert<$from, $to> for $quality {
+                type Stage = Sharp;
+
+                fn stage() -> Self::Stage {
+                    Sharp::new(&SPECTRUM)
+                }
+            }
+        };
+    };
+
+    ($quality:ty: $from:literal => $middle:literal => $to:literal, halve, sharp) => {
+        const _: () = {
+            $crate::convert!(@halve FIRST, First, $from, $middle,
+                <$quality as $crate::quality::Quality>::PROFILE.first_response($middle, $to));
+            $crate::convert!(@sharp SECOND, Second, $middle, $to,
+                <$quality as $crate::quality::Quality>::PROFILE.response($middle, $to));
+            $crate::convert!(@chain $quality, $from, $to);
+        };
+    };
+
     // A table and the stage that uses it.
     (@ratio $table:ident, $stage:ident, $from:literal, $to:literal, $response:expr) => {
         #[allow(long_running_const_eval)]
@@ -300,6 +345,19 @@ macro_rules! convert {
             $crate::table::HalfBand::new(&$response.design($from as f64));
 
         type $stage = $crate::stage::Halve<{ $response.design($from as f64).pairs() }>;
+    };
+
+    (@sharp $spectrum:ident, $stage:ident, $from:literal, $to:literal, $response:expr) => {
+        #[allow(long_running_const_eval)]
+        static $spectrum: $crate::table::Spectrum<
+            { $crate::convert::ratio($from, $to).0 },
+            { $crate::convert::ratio($from, $to).1 },
+        > = $crate::table::Spectrum::new(&$response.design($from as f64));
+
+        type $stage = $crate::stage::Spectral<
+            { $crate::convert::ratio($from, $to).0 },
+            { $crate::convert::ratio($from, $to).1 },
+        >;
     };
 
     (@chain $quality:ty, $from:literal, $to:literal) => {
@@ -331,10 +389,10 @@ convert!(Fast: 96_000 => 48_000, halve);
 convert!(Fast: 176_400 => 88_200 => 44_100, halve, halve);
 convert!(Fast: 192_000 => 96_000 => 48_000, halve, halve);
 
-convert!(Full: 44_100 => 48_000);
-convert!(Full: 48_000 => 44_100);
-convert!(Full: 88_200 => 44_100);
-convert!(Full: 96_000 => 48_000);
-convert!(Full: 176_400 => 88_200 => 44_100, halve, ratio);
-convert!(Full: 192_000 => 96_000 => 48_000, halve, ratio);
-convert!(Full: 48_000 => 16_000);
+convert!(Full: 44_100 => 48_000, sharp);
+convert!(Full: 48_000 => 44_100, sharp);
+convert!(Full: 88_200 => 44_100, sharp);
+convert!(Full: 96_000 => 48_000, sharp);
+convert!(Full: 176_400 => 88_200 => 44_100, halve, sharp);
+convert!(Full: 192_000 => 96_000 => 48_000, halve, sharp);
+convert!(Full: 48_000 => 16_000, sharp);

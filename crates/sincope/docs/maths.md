@@ -201,3 +201,36 @@ After the first step the rate is 96 kHz, and frequencies are mirrored around 48 
 In the code: `first_response` in [`quality.rs`](../src/quality.rs) and `Chain` in [`stage.rs`](../src/stage.rs).
 
 Read more: [Optimizing the half-band filters in multistage decimation and interpolation](https://www.dsprelated.com/showarticle/903.php), on DSPRelated.
+
+## 13. Very steep filters, with frequencies instead of samples
+
+`Full` has to go from keeping everything to removing everything within about 2 kHz. That takes a long filter: 362 weights from 96 to 48 kHz. Multiplying each output with all of them is slow, however well the loop is written.
+
+A filter is much simpler for frequencies than for samples: keep this one, remove that one. That is one multiplication for each frequency, and the length of the filter doesn't matter. So `Spectral`:
+
+1. turns a block of samples into the same number of frequencies
+2. multiplies each frequency with the filter's gain
+3. turns them back into samples
+
+The [fast Fourier transform](https://en.wikipedia.org/wiki/Cooley%E2%80%93Tukey_FFT_algorithm) (FFT) does steps 1 and 3 quickly.
+
+**Changing the rate** happens between the steps. A block covers the same time before and after, so a different rate just means a different number of samples:
+
+| | Samples in | Samples out |
+|---|---|---|
+| 96 to 48 kHz | 2048 | 1024 |
+| 44.1 to 48 kHz | 2352 | 2560 |
+
+Going down, step 3 leaves out the highest frequencies. The filter has removed them already. Going up, it adds higher ones that are zero.
+
+**Blocks have wrong ends.** An FFT treats a block as if it repeats forever, so near the start, the filter reaches around to the end. Those samples are dropped, and blocks overlap to make up for it:
+
+![Three overlapping blocks, where only the middle parts are kept](figures/blocks.svg)
+
+**Two blocks at once.** An FFT works with complex numbers, which have two parts. Audio only needs one, so the second part holds the next block. They never mix, because the filter is symmetric.
+
+**How the FFT gets its speed.** It splits a long transform into many tiny ones, in several passes. Transforms of four are the best deal, because they need no multiplication except for joining them. So 2048 is 4 · 4 · 4 · 4 · 4 · 2. The lengths for 44.1 kHz also need other sizes: 2352 is 4 · 4 · 3 · 7 · 7, and 2560 is 4 · 4 · 4 · 4 · 2 · 5.
+
+In the code: [`fft.rs`](../src/fft.rs), `Spectrum` in [`table.rs`](../src/table.rs) and `Spectral` in [`stage.rs`](../src/stage.rs).
+
+Read more: [FFT convolution](https://www.dspguide.com/ch18/2.htm), from the DSP guide, [Overlap-save](https://en.wikipedia.org/wiki/Overlap%E2%80%93save_method), on Wikipedia, and [the Stockham FFT](http://wwwa.pikara.ne.jp/okojisan/otfft-en/stockham1.html).
