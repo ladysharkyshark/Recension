@@ -7,7 +7,7 @@
 //! Criterion compares every run with the previous one and reports what changed.
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
-use sincope::{Channels, Fast, Full, Resampler, convert::Convert};
+use sincope::{Channels, Full, LowLatency, Resampler, convert::Convert};
 use std::hint::black_box;
 
 /// Repeatable noise (xorshift). The values don't affect the speed, but silence
@@ -51,15 +51,15 @@ fn bench<const FROM: u32, const TO: u32, Q: Convert<FROM, TO>>(
 
 fn conversions(criterion: &mut Criterion) {
     // Everything at once.
-    bench::<44_100, 48_000, Fast>(criterion, "44.1 to 48 kHz", usize::MAX);
-    bench::<96_000, 48_000, Fast>(criterion, "96 to 48 kHz", usize::MAX);
-    bench::<192_000, 48_000, Fast>(criterion, "192 to 48 kHz", usize::MAX);
+    bench::<44_100, 48_000, LowLatency>(criterion, "44.1 to 48 kHz", usize::MAX);
+    bench::<96_000, 48_000, LowLatency>(criterion, "96 to 48 kHz", usize::MAX);
+    bench::<192_000, 48_000, LowLatency>(criterion, "192 to 48 kHz", usize::MAX);
     bench::<44_100, 48_000, Full>(criterion, "44.1 to 48 kHz, full", usize::MAX);
     bench::<96_000, 48_000, Full>(criterion, "96 to 48 kHz, full", usize::MAX);
 
     // The usual size of a FLAC block, and a small one.
-    bench::<44_100, 48_000, Fast>(criterion, "44.1 to 48 kHz, 4096 at a time", 4096);
-    bench::<44_100, 48_000, Fast>(criterion, "44.1 to 48 kHz, 1024 at a time", 1024);
+    bench::<44_100, 48_000, LowLatency>(criterion, "44.1 to 48 kHz, 4096 at a time", 4096);
+    bench::<44_100, 48_000, LowLatency>(criterion, "44.1 to 48 kHz, 1024 at a time", 1024);
 }
 
 fn stereo(criterion: &mut Criterion) {
