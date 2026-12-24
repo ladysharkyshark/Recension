@@ -55,6 +55,7 @@ Bit depth is separate: a 24-bit file at 44.1 or 48kHz becomes 16-bit without res
       codec      FLAC, Opus, AVIF, format normalization
       lyrics     lrcmux client, sidecar and embedded lyrics
       index      SQLite database
+      match      compares an album with MusicBrainz releases and picks one. No I/O
       engine     plans and runs operations, emits progress events
       testkit    fakes and fixture generators
       sincope    resampler, published to crates.io; knows nothing about the app
@@ -62,8 +63,8 @@ Bit depth is separate: a 24-bit file at 44.1 or 48kHz becomes 16-bit without res
       cli
       gui
 
-Later: `match` (release scoring) and `musicbrainz` (client and cache). Import uses them,
-but they know nothing about import, so that library albums can be matched too.
+Later: `musicbrainz` (client and cache). Import uses it and `match`, but they know
+nothing about import, so that library albums can be matched too.
 
 ## The index
 
@@ -87,6 +88,27 @@ the audio is decoded and checked.
 FLAC metadata is read by our own small reader. lofty 0.26.0 silently drops comments
 that are not valid `KEY=value` UTF-8, and keeps only the last of two comment blocks,
 so it cannot tell us what a rewrite would lose. lofty reads every other format.
+
+## Release matching
+
+Two questions, one after the other, so that a matching label can't make up for the
+wrong songs:
+
+1. Is it the right album? Song titles, lengths, album title and artist.
+2. Which edition? Exact lengths, barcode, ISRCs, date, catalogue number, label and
+   medium. Country hardly counts, because it's often wrong in files.
+
+| Result | When |
+|---|---|
+| Picked | One edition clearly fits best |
+| Check this | Several fit equally well, or the best doesn't fit well |
+| Confirm | Tracks are missing or extra |
+| No match | Nothing fits |
+| Kept | The files already have the ID of a release. It may come with a warning |
+
+Preferred countries settle ties (US and worldwide, unless changed), then the earliest
+date. Videos in a set don't count as missing. A release without lengths or a barcode is
+unknown, not wrong.
 
 ## Import
 
@@ -173,7 +195,6 @@ can replace libFLAC later. Reading tags is separate and doesn't use libFLAC.
 - `morg`: `template.rs` and its tests; the `lrcmux` crate
 - `music_organizer`: the plan-then-perform sync structure and `MockFs`
 - `tb`: encoder settings and file-type rules only
-- Helicon (MPL-2.0): track assignment, when matching starts
 
 ## Bugs to turn into tests
 

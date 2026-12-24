@@ -127,6 +127,21 @@ pub enum Key {
     TrackId,
     /// The MusicBrainz ID of the album, which they call a release.
     AlbumId,
+    /// The MusicBrainz ID of the release group, which is all editions of an
+    /// album together.
+    GroupId,
+    /// The number under this edition's barcode.
+    Barcode,
+    /// The label's own number for this edition.
+    CatalogNumber,
+    /// Who released this edition.
+    Label,
+    /// What this edition came on, like `CD` or `Digital Media`.
+    Media,
+    /// Where this edition came out, as a two-letter code.
+    Country,
+    /// The code that record companies give a recording.
+    Isrc,
 }
 
 impl Key {
@@ -148,6 +163,15 @@ impl Key {
             Self::RecordingId => &["MUSICBRAINZ_TRACKID"],
             Self::TrackId => &["MUSICBRAINZ_RELEASETRACKID"],
             Self::AlbumId => &["MUSICBRAINZ_ALBUMID"],
+            Self::GroupId => &["MUSICBRAINZ_RELEASEGROUPID"],
+            // The names after the first aren't Picard's. Shops and rippers
+            // write them.
+            Self::Barcode => &["BARCODE", "UPC", "EAN"],
+            Self::CatalogNumber => &["CATALOGNUMBER", "LABELNO", "CATALOG"],
+            Self::Label => &["LABEL", "PUBLISHER", "ORGANIZATION"],
+            Self::Media => &["MEDIA", "SOURCEMEDIA"],
+            Self::Country => &["RELEASECOUNTRY"],
+            Self::Isrc => &["ISRC"],
         }
     }
 }
@@ -170,6 +194,14 @@ mod tests {
         assert_eq!(tags.all(Key::Artist).collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!(tags.first(Key::Title), Some("t"));
         assert_eq!(tags.first(Key::Album), None);
+    }
+
+    #[test]
+    fn finds_names_that_other_programs_use() {
+        let tags = tags(&[("upc", "1"), ("Publisher", "l"), ("LabelNo", "n")]);
+        assert_eq!(tags.first(Key::Barcode), Some("1"));
+        assert_eq!(tags.first(Key::Label), Some("l"));
+        assert_eq!(tags.first(Key::CatalogNumber), Some("n"));
     }
 
     #[test]
