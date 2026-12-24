@@ -1,5 +1,6 @@
 //! The settings, and where things are.
 
+use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, Permissions};
@@ -9,6 +10,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use recension_core::lossy::Settings;
+use recension_core::names::{
+    DEFAULT_REPLACEMENTS, DEFAULT_TEMPLATE, Naming, Template, TemplateError,
+};
 use recension_match::Preferences;
 use serde::Deserialize;
 use toml_edit::DocumentMut;
@@ -38,6 +42,14 @@ pub struct Config {
     pub lossy_copy: Option<PathBuf>,
     /// See [`Settings::bitrate`].
     pub lossy_bitrate: u16,
+    /// How to name imported songs. See [`Naming`].
+    pub name_template: String,
+    /// What to replace in those names, and by what.
+    pub name_replacements: BTreeMap<String, String>,
+    /// Whether imported files go to the trash once their album is in the library.
+    pub trash_originals: bool,
+    /// A folder for files on their way into the library. It should be on a fast disk.
+    pub import: PathBuf,
     /// Two-letter codes of the countries whose releases to prefer if several fit
     /// equally well. `XW` is the whole world.
     pub countries: Vec<String>,
@@ -128,6 +140,10 @@ pub enum Change {
     LossyCopy(PathBuf),
     /// See [`Config::lossy_bitrate`].
     LossyBitrate(u16),
+    /// See [`Config::name_template`].
+    NameTemplate(String),
+    /// See [`Config::trash_originals`].
+    TrashOriginals(bool),
     /// See [`Config::countries`]. Case doesn't matter.
     Countries(Vec<String>),
 }
@@ -174,6 +190,9 @@ pub enum Error {
     /// The bitrate is outside of [`BITRATES`].
     #[error("the bitrate has to be from {} to {}, but it's {}", BITRATES.start(), BITRATES.end(), .0)]
     Bitrate(u16),
+    /// The template for names has a mistake in it.
+    #[error("there's a mistake in the template for names: {0}")]
+    Template(#[from] TemplateError),
     /// This isn't the code of a country.
     #[error("countries need two-letter codes like US, or XW for the whole world, but one is {0}")]
     Country(String),
@@ -199,6 +218,10 @@ struct Values {
     theme: Theme,
     lossy_copy: Option<PathBuf>,
     lossy_bitrate: Option<u16>,
+    name_template: Option<String>,
+    name_replacements: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    trash_originals: bool,
     countries: Option<Vec<String>>,
 }
 
@@ -297,6 +320,8 @@ impl Config {
             Change::Theme(theme) => ("theme", theme.name().into()),
             Change::LossyCopy(folder) => ("lossy-copy", text(folder)?),
             Change::LossyBitrate(bitrate) => ("lossy-bitrate", i64::from(*bitrate).into()),
+            Change::NameTemplate(template) => ("name-template", template.into()),
+            Change::TrashOriginals(trash) => ("trash-originals", (*trash).into()),
             Change::Countries(countries) => {
                 let codes = countries.iter().map(|code| code.to_ascii_uppercase());
                 ("countries", codes.collect())
@@ -318,6 +343,8 @@ impl Config {
             Change::FirstPage(_)
             | Change::Theme(_)
             | Change::LossyBitrate(_)
+            | Change::NameTemplate(_)
+            | Change::TrashOriginals(_)
             | Change::Countries(_) => None,
         };
         if let Some(folder) = new_folder.filter(|folder| !folder.is_dir()) {
@@ -355,6 +382,14 @@ impl Config {
         if let Some(wrong) = countries.iter().find(|code| !is_code(code)) {
             return Err(Error::Country(wrong.clone()));
         }
+        let name_template = values.name_template;
+        let name_template = name_template.unwrap_or_else(|| DEFAULT_TEMPLATE.to_owned());
+        name_template.parse::<Template>()?;
+        let default_replacements = || {
+            let defaults = DEFAULT_REPLACEMENTS.iter();
+            let owned = |&(from, to): &(&str, &str)| (from.to_owned(), to.to_owned());
+            defaults.map(owned).collect()
+        };
         Ok(Self {
             library: absolute(library)?,
             index: folders.data.join("recension/index.db"),
@@ -366,8 +401,29 @@ impl Config {
             theme: values.theme,
             lossy_copy: values.lossy_copy.map(absolute).transpose()?,
             lossy_bitrate,
+            name_template,
+            name_replacements: values
+                .name_replacements
+                .unwrap_or_else(default_replacements),
+            trash_originals: values.trash_originals,
+            import: folders.state.join("recension/import"),
             countries,
         })
+    }
+
+    /// How to name imported songs.
+    ///
+    /// # Panics
+    ///
+    /// If someone has put a wrong template in here.
+    #[must_use]
+    pub fn naming(&self) -> Naming {
+        let template = self.name_template.parse();
+        let replacements = self.name_replacements.iter();
+        Naming::new(
+            template.expect("`parse` has checked it"),
+            replacements.map(|(from, to)| (from.as_str(), to.as_str())),
+        )
     }
 }
 
@@ -473,6 +529,23 @@ mod tests {
             let result = countries(&format!("countries = ['{wrong}']"));
             assert!(matches!(result, Err(Error::Country(_))), "{wrong}");
         }
+    }
+
+    #[test]
+    fn names_follow_the_settings() {
+        let folders = folders(&[("HOME", "/home/a")]).unwrap();
+        let parse = |settings: &str| {
+            let text = format!("library = '/m'\n{settings}");
+            Config::parse(&text, Path::new("config.toml"), &folders)
+        };
+        assert_eq!(parse("").unwrap().naming(), Naming::default());
+        let config = parse("name-template = '$TrackTitle'\n[name-replacements]\n'?' = '_'");
+        let mut tags = recension_core::tags::Tags::default();
+        tags.push("TITLE", "Why? & How");
+        let name = config.unwrap().naming().name(&tags).unwrap();
+        assert_eq!(name.path, Path::new("Why_ & How"));
+        let wrong = parse("name-template = '$Title'");
+        assert!(matches!(wrong, Err(Error::Template(_))));
     }
 
     #[test]

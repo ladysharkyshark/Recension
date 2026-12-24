@@ -14,8 +14,9 @@
 //! without an interruption, the ones before it get undone.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::io::{self, Read};
+use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
@@ -43,6 +44,39 @@ pub trait Prepare: Sync {
     ) -> Result<Vec<u8>, String>;
 }
 
+/// Uses the real codecs.
+#[derive(Clone, Copy, Debug)]
+pub struct Codecs;
+
+impl Prepare for Codecs {
+    fn song(
+        &self,
+        song: Vec<u8>,
+        conversion: Option<Conversion>,
+        tags: &Tags,
+    ) -> Result<Vec<u8>, String> {
+        let song = if let Some(conversion) = conversion {
+            recension_codec::to_flac(song, conversion).map_err(|error| error.to_string())?
+        } else {
+            let contents = recension_tags::read(Cursor::new(&song));
+            let codec = contents.map_err(|error| error.to_string())?.audio.codec;
+            if codec.is_lossless() {
+                check(song.clone()).map_err(|error| error.to_string())?;
+            }
+            song
+        };
+        recension_tags::retag(&song, tags).map_err(|error| error.to_string())
+    }
+}
+
+/// Decodes all of a song. Its checksum has to be right, if it has one.
+fn check(song: Vec<u8>) -> Result<(), recension_codec::Error> {
+    let mut decoder = recension_codec::decode::open(song)?;
+    let mut samples = Vec::new();
+    while decoder.read(&mut samples)? {}
+    Ok(())
+}
+
 /// An album to import.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Album {
@@ -50,8 +84,8 @@ pub struct Album {
     pub title: String,
     /// Its songs, in order.
     pub songs: Vec<Song>,
-    /// The content of its cover.
-    pub cover: Vec<u8>,
+    /// The content of its cover, if it gets one.
+    pub cover: Option<Arc<Vec<u8>>>,
     /// The new files, relative to the library.
     pub files: Vec<NewFile>,
     /// The files that they replace, also relative to the library.
@@ -93,6 +127,21 @@ pub enum Event {
         /// Its position in the plan.
         album: usize,
     },
+}
+
+impl Event {
+    /// Changes the position of the album.
+    pub(super) fn with_album(self, change: impl Fn(usize) -> usize) -> Self {
+        match self {
+            Self::Preparing { album } => Self::Preparing {
+                album: change(album),
+            },
+            Self::MovingIn { album } => Self::MovingIn {
+                album: change(album),
+            },
+            Self::Prepared { .. } => self,
+        }
+    }
 }
 
 /// What an import did.
@@ -280,7 +329,10 @@ impl<T: Target, P: Prepare> Run<'_, T, P> {
                     let lyrics = album.songs[song].tags.first(Key::Lyrics);
                     stamps[position] = write(position, lyrics.unwrap_or_default().as_bytes())?;
                 }
-                Source::Cover => stamps[position] = write(position, &album.cover)?,
+                Source::Cover => {
+                    let cover = album.cover.as_ref().expect("the plan has one");
+                    stamps[position] = write(position, cover)?;
+                }
             }
         }
 

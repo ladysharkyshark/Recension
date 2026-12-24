@@ -1,7 +1,7 @@
 //! Changes files, in the lossy copy and in the library.
 
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -239,5 +239,19 @@ pub(crate) fn delete_empty_folders<'a>(
     for folder in folders.iter().skip(1).rev() {
         // Most aren't empty, and an empty one does no harm.
         let _ = target.delete_folder(folder);
+    }
+}
+
+/// Makes sure that nobody else works on this folder. The system releases the lock when
+/// the file is closed, even if we crash. Returns `None` if somebody does.
+pub(crate) fn lock(folder: &Path) -> io::Result<Option<File>> {
+    if !folder.metadata()?.is_dir() {
+        return Err(io::ErrorKind::NotADirectory.into());
+    }
+    let file = File::open(folder)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(file)),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(error)) => Err(error),
     }
 }

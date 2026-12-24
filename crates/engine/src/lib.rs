@@ -1,7 +1,8 @@
 //! Everything Recension does. The CLI and the GUI only call this.
 //!
-//! [`Engine`] is the way in. It never writes to the music library: the only
-//! files it changes are its own index, settings and caches, and the lossy copy.
+//! [`Engine`] is the way in. Only an [`import`] writes to the music library, and
+//! only what its plan says. Everything else changes no other files than the index, the
+//! settings, the caches and the lossy copy.
 #![forbid(unsafe_code)]
 
 use std::fs;
@@ -52,6 +53,12 @@ pub enum Error {
     /// The lossy copy couldn't be finished.
     #[error(transparent)]
     Run(#[from] lossy::run::Error),
+    /// Nothing can be imported right now.
+    #[error(transparent)]
+    Import(#[from] import::Error),
+    /// The import couldn't be finished.
+    #[error(transparent)]
+    ImportRun(#[from] import::run::Error),
     /// The releases couldn't be found.
     #[error(transparent)]
     Matching(#[from] matching::Error),
@@ -88,6 +95,7 @@ impl Engine {
             &config.covers,
             &config.musicbrainz,
             &config.last_page,
+            &config.import,
         ] {
             if real_path(own).starts_with(&library) {
                 return Err(Error::InsideLibrary(own.clone()));

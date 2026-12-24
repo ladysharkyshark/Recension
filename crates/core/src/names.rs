@@ -318,7 +318,7 @@ impl Naming {
             .filter(|(from, _)| !from.is_empty())
             .map(|(from, to)| (from.to_owned(), to.to_owned()))
             .collect();
-        replacements.sort_by_key(|(from, _)| std::cmp::Reverse(from.len()));
+        replacements.sort_by_cached_key(|(from, _)| (std::cmp::Reverse(from.len()), from.clone()));
         Self {
             template,
             replacements,

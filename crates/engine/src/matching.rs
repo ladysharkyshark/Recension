@@ -313,13 +313,17 @@ impl Engine {
         Ok(self.open_index()?.forget_pick(&key)?)
     }
 
-    fn preferences(&self) -> Preferences {
+    pub(crate) fn preferences(&self) -> Preferences {
         Preferences {
             countries: self.config.countries.clone(),
         }
     }
 
-    fn client<'a>(&self, cancel: &'a AtomicBool, refresh: bool) -> Result<Client<'a>, Error> {
+    pub(crate) fn client<'a>(
+        &self,
+        cancel: &'a AtomicBool,
+        refresh: bool,
+    ) -> Result<Client<'a>, Error> {
         let folder = &self.config.musicbrainz;
         fs::create_dir_all(folder).map_err(|error| Error::Folder {
             path: folder.clone(),
@@ -558,36 +562,43 @@ fn look_up<T: BlockingTransport + 'static>(
     text: &str,
     preferences: &Preferences,
 ) -> Result<Matched, Error> {
-    let files = Files {
-        release: None,
-        ..album.files.clone()
-    };
-    let matches = match Link::parse(text) {
-        Some(Link::Release(id)) => {
-            with_release(client, &files, id, preferences)?.ok_or(Error::NoSuchRelease)?
-        }
-        link => {
-            let groups = match link {
-                Some(Link::Group(id)) => vec![id],
-                _ => {
-                    let found = client.search(&Query::Text(text.to_owned()))?;
-                    groups(found, files.songs.len())
-                }
-            };
-            let mut releases = Vec::new();
-            for group in groups.into_iter().take(GROUPS) {
-                releases.extend(client.editions(group)?);
-            }
-            pick(&files, releases, preferences)
-        }
-    };
     Ok(Matched {
         album: Some(album.position),
+        matches: find_text(client, &album.files, text, preferences)?,
         folder: album.key.folder,
         files: album.files,
-        matches,
         is_chosen: false,
     })
+}
+
+/// Compares the files with the release behind a link, or with whatever a search for
+/// this text finds.
+pub(crate) fn find_text<T: BlockingTransport + 'static>(
+    client: &Client<'_, T>,
+    files: &Files,
+    text: &str,
+    preferences: &Preferences,
+) -> Result<Matches, Error> {
+    let files = Files {
+        release: None,
+        ..files.clone()
+    };
+    let link = Link::parse(text);
+    if let Some(Link::Release(id)) = link {
+        let matches = with_release(client, &files, id, preferences)?;
+        return matches.ok_or(Error::NoSuchRelease);
+    }
+    let groups = if let Some(Link::Group(id)) = link {
+        vec![id]
+    } else {
+        let found = client.search(&Query::Text(text.to_owned()))?;
+        groups(found, files.songs.len())
+    };
+    let mut releases = Vec::new();
+    for group in groups.into_iter().take(GROUPS) {
+        releases.extend(client.editions(group)?);
+    }
+    Ok(pick(&files, releases, preferences))
 }
 
 /// Compares the files with this release and the other editions of its album.
@@ -618,7 +629,7 @@ fn with_release<T: BlockingTransport + 'static>(
 ///
 /// If the files have an ID, it only looks at that album. Otherwise it searches in
 /// different ways, until something fits.
-fn find<T: BlockingTransport + 'static>(
+pub(crate) fn find<T: BlockingTransport + 'static>(
     client: &Client<'_, T>,
     files: &Files,
     preferences: &Preferences,
@@ -762,4 +773,4 @@ fn read_folder(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

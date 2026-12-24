@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use recension_core::import::{Content, NewFile};
@@ -115,7 +116,7 @@ impl Setup {
         };
         let mut album = Album {
             title: folder.into(),
-            cover: b"picture".into(),
+            cover: Some(Arc::new(b"picture".into())),
             files: vec![
                 file("1.lrc".into(), Content::Lyrics(0)),
                 file("cover.jpg".into(), Content::Cover),

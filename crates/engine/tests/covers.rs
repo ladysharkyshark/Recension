@@ -1,5 +1,6 @@
 //! Makes small covers from generated ones.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
 use std::path::Path;
@@ -8,6 +9,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::{ImageEncoder, ImageFormat, Rgb, RgbImage};
 use recension_engine::Engine;
 use recension_engine::config::{Config, FirstPage, Theme};
+use recension_engine::core::names::DEFAULT_TEMPLATE;
 use recension_engine::covers::Error;
 use recension_engine::scan::Options;
 use recension_testkit::flac::Flac;
@@ -31,6 +33,10 @@ impl Setup {
             covers: folder.path().join("covers"),
             musicbrainz: folder.path().join("musicbrainz"),
             last_page: folder.path().join("last-page"),
+            name_template: DEFAULT_TEMPLATE.to_owned(),
+            name_replacements: BTreeMap::new(),
+            trash_originals: false,
+            import: folder.path().join("import"),
             data: folder.path().join("data"),
             first_page: FirstPage::default(),
             theme: Theme::default(),
