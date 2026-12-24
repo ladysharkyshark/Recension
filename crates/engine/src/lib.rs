@@ -19,6 +19,7 @@ use recension_index::Index;
 pub mod config;
 pub mod covers;
 pub mod files;
+pub mod import;
 pub mod lossy;
 pub mod matching;
 mod pool;

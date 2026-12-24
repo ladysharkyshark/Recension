@@ -9,7 +9,7 @@
 //! just like a library whose files were all deleted.
 
 use std::fmt;
-use std::io;
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -242,29 +242,32 @@ pub(crate) fn list<F: Files>(
 }
 
 fn read<F: Files>(files: &F, path: PathBuf, stamp: Stamp) -> Record {
-    if FileKind::of(&path) != FileKind::Audio {
-        return Record {
+    match content(&path, || files.open(&path)) {
+        Ok(content) => Record {
             path,
             stamp,
-            content: Content::Other,
-        };
-    }
-
-    let result = files
-        .open(&path)
-        .map_err(recension_tags::Error::from)
-        .and_then(recension_tags::read);
-    let stamp = match &result {
-        // This says nothing about the file, so try again next time.
-        Err(recension_tags::Error::Io(_)) => Stamp::UNKNOWN,
-        _ => stamp,
-    };
-    Record {
-        path,
-        stamp,
-        content: match result {
-            Ok(contents) => Content::Audio(contents.audio, contents.tags),
-            Err(error) => Content::Unreadable(error.to_string()),
+            content,
         },
+        // This says nothing about the file, so try again next time.
+        Err(error) => Record {
+            path,
+            stamp: Stamp::UNKNOWN,
+            content: Content::Unreadable(recension_tags::Error::from(error).to_string()),
+        },
+    }
+}
+
+/// What the index should know about a file. Only opens it if it's music.
+pub(crate) fn content<R: Read + Seek>(
+    path: &Path,
+    open: impl FnOnce() -> io::Result<R>,
+) -> io::Result<Content> {
+    if FileKind::of(path) != FileKind::Audio {
+        return Ok(Content::Other);
+    }
+    match recension_tags::read(open()?) {
+        Ok(contents) => Ok(Content::Audio(contents.audio, contents.tags)),
+        Err(recension_tags::Error::Io(error)) => Err(error),
+        Err(error) => Ok(Content::Unreadable(error.to_string())),
     }
 }
