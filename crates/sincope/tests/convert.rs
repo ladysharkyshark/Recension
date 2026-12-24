@@ -19,6 +19,8 @@ macro_rules! for_all {
     ($check:ident) => {
         for_all!($check, LowLatency);
         for_all!($check, Full);
+        $check::<88_200, 48_000, Full>();
+        $check::<176_400, 48_000, Full>();
         $check::<48_000, 16_000, Full>();
         $check::<32_000, 16_000, Speech>();
         $check::<48_000, 32_000, Speech>();
@@ -94,6 +96,8 @@ fn latency_is_as_documented() {
     check::<96_000, 48_000, Full>(37.0);
     check::<176_400, 44_100, Full>(41.0);
     check::<192_000, 48_000, Full>(38.0);
+    check::<88_200, 48_000, Full>(44.0);
+    check::<176_400, 48_000, Full>(20.0);
     check::<48_000, 16_000, Full>(47.0);
 }
 

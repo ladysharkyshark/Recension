@@ -206,18 +206,53 @@ impl Method {
     }
 }
 
+impl Action {
+    /// A word for it, the file in the copy, and what else there is to say.
+    #[must_use]
+    pub fn describe(&self) -> (&'static str, &Path, String) {
+        match self {
+            Self::Move { from, to, .. } => ("move", from, format!("to {}", to.display())),
+            Self::Make { output, origin, .. } if origin.method == Method::Copy => {
+                ("copy", output, String::new())
+            }
+            Self::Make { output, .. } => ("encode", output, String::new()),
+            Self::Delete(file) => ("delete", file, String::new()),
+            Self::Trash(file, reason) => ("trash", file, reason.to_string()),
+        }
+    }
+
+    /// The file that's in the way and goes to the trash first, if there is one.
+    #[must_use]
+    pub fn trashes_existing(&self) -> Option<&Path> {
+        match self {
+            Self::Make {
+                output: file,
+                existing: Existing::Trash,
+                ..
+            }
+            | Self::Move {
+                to: file,
+                existing: Existing::Trash,
+                ..
+            } => Some(file),
+            _ => None,
+        }
+    }
+
+    /// Whether all this does is get rid of a file.
+    #[must_use]
+    pub const fn is_removal(&self) -> bool {
+        matches!(self, Self::Delete(_) | Self::Trash(..))
+    }
+}
+
 impl Plan {
     /// How many files would disappear from where they are now.
     #[must_use]
     pub fn removals(&self) -> usize {
         self.actions
             .iter()
-            .filter(|action| match action {
-                Action::Delete(_) | Action::Trash(..) => true,
-                Action::Make { existing, .. } | Action::Move { existing, .. } => {
-                    *existing == Existing::Trash
-                }
-            })
+            .filter(|action| action.is_removal() || action.trashes_existing().is_some())
             .count()
     }
 
@@ -226,6 +261,50 @@ impl Plan {
     #[must_use]
     pub fn removes_a_lot(&self) -> bool {
         self.removals() * 10 > self.files_in_copy
+    }
+}
+
+/// Like `12 to encode, 3 to copy`. Without any actions, it's empty.
+impl fmt::Display for Plan {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let count = |is_counted: fn(&Action) -> bool| {
+            self.actions
+                .iter()
+                .filter(|action| is_counted(action))
+                .count()
+        };
+        let to_encode = count(
+            |action| matches!(action, Action::Make { origin, .. } if origin.method != Method::Copy),
+        );
+        let to_make = count(|action| matches!(action, Action::Make { .. }));
+        let to_delete = count(|action| matches!(action, Action::Delete(_)));
+        let counts = [
+            (to_encode, "to encode"),
+            (to_make - to_encode, "to copy"),
+            (
+                count(|action| matches!(action, Action::Move { .. })),
+                "to move",
+            ),
+            (to_delete, "to delete"),
+            (self.removals() - to_delete, "to trash"),
+        ];
+        let mut separator = "";
+        for (count, what) in counts {
+            if count > 0 {
+                write!(f, "{separator}{count} {what}")?;
+                separator = ", ";
+            }
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Display for Leftover {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Copied => "its original is gone",
+            Self::Unknown => "Recension didn't put it there",
+        })
     }
 }
 

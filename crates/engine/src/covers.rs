@@ -7,13 +7,13 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{self, Cursor, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use image::codecs::jpeg::JpegEncoder;
-use image::imageops::FilterType;
-use image::{DynamicImage, ImageDecoder, ImageReader, Limits, Rgb, RgbImage};
+use image::{DynamicImage, RgbImage};
+use recension_codec::picture;
 use recension_core::library::CoverSource;
 use recension_index::Stamp;
 
@@ -118,12 +118,14 @@ impl Covers {
         let larger = if size < MEDIUM {
             self.get_one(source, MEDIUM)?.map(DynamicImage::from)
         } else {
-            self.read(source)?.as_deref().map(decode).transpose()?
+            let content = self.read(source)?;
+            let picture = content.as_deref().map(picture::decode).transpose()?;
+            picture.map(|picture| picture.pixels)
         };
         let Some(larger) = larger else {
             return Ok(None);
         };
-        let picture = shrink(larger, size);
+        let picture = picture::shrink(larger, size);
         if let Some(file) = cached {
             // Without a cache everything still works, only slower.
             let _ = save(&picture, &file);
@@ -199,37 +201,6 @@ fn key_of(name: &str) -> Option<u64> {
     (key.len() == 16).then(|| u64::from_str_radix(key, 16).ok())?
 }
 
-/// Decodes any image, the right way up. This refuses images that would need more
-/// than 512 MiB.
-fn decode(content: &[u8]) -> Result<DynamicImage, Error> {
-    let reader = ImageReader::new(Cursor::new(content)).with_guessed_format()?;
-    let mut decoder = reader.into_decoder()?;
-    // The decoder limits itself, but not the memory for the finished picture.
-    Limits::default().reserve(decoder.total_bytes())?;
-    let orientation = decoder.orientation()?;
-    let mut picture = DynamicImage::from_decoder(decoder)?;
-    picture.apply_orientation(orientation);
-    Ok(picture)
-}
-
-fn shrink(picture: DynamicImage, size: u32) -> RgbImage {
-    let picture = if picture.width().max(picture.height()) > size {
-        picture.resize(size, size, FilterType::Lanczos3)
-    } else {
-        picture
-    };
-    if !picture.color().has_alpha() {
-        return picture.into_rgb8();
-    }
-    // Transparent covers are usually meant for white paper.
-    let picture = picture.into_rgba8();
-    RgbImage::from_fn(picture.width(), picture.height(), |x, y| {
-        let [color @ .., alpha] = picture.get_pixel(x, y).0;
-        let alpha = u16::from(alpha);
-        Rgb(color.map(|c| ((u16::from(c) * alpha + 255 * (255 - alpha)) / 255) as u8))
-    })
-}
-
 /// Puts the file there in one step, because others may be reading it.
 fn save(picture: &RgbImage, file: &Path) -> Result<(), Error> {
     let mut content = Vec::new();
@@ -300,6 +271,7 @@ pub fn accent(picture: &RgbImage, contrast: f32) -> [u8; 3] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::Rgb;
     use proptest::prelude::*;
 
     fn contrast_with_white(color: [u8; 3]) -> f32 {
