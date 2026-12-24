@@ -10,7 +10,8 @@ publish = false
 workspace = true
 
 [dependencies]
-image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+recension-codec = { path = "../codec" }
 recension-core = { path = "../core" }
 recension-index = { path = "../index" }
 recension-tags = { path = "../tags" }
@@ -21,5 +22,6 @@ toml = "1.2.3"
 toml_edit = "0.25.22"
 
 [dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 proptest = "1.12.0"
 recension-testkit = { path = "../testkit" }

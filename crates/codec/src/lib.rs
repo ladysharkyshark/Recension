@@ -1,6 +1,6 @@
-//! Turns lossless songs into Opus files.
+//! Turns lossless songs into Opus files, and covers into AVIF files.
 //!
-//! [`encode`] does all of it, in memory:
+//! [`encode`] does all of it for songs, in memory:
 //!
 //! | Step | Module |
 //! |---|---|
@@ -8,14 +8,19 @@
 //! | Mix surround down to stereo | `mix` |
 //! | Convert to 48 kHz, which Opus needs | sincope |
 //! | Encode, and add tags and a cover | `opus` |
-#![deny(unsafe_code)] // Only `decode::flac` may, to call libFLAC.
+//!
+//! [`picture`] is for covers.
+#![deny(unsafe_code)] // Only `decode::flac` and `avif` may, to call C libraries.
 
 use recension_core::tags::Tags;
 use sincope::{Channels, Resampler, Stage};
 
+#[expect(unsafe_code, reason = "libavif is a C library")]
+mod avif;
 pub mod decode;
 mod mix;
 mod opus;
+pub mod picture;
 mod tags;
 
 use decode::Decode;
@@ -43,6 +48,12 @@ pub enum Error {
     /// libopusenc reported a problem.
     #[error("couldn't encode to Opus: {0}")]
     Opus(#[from] opusenc::Error),
+    /// The picture is damaged, enormous, or in an unusual format.
+    #[error("couldn't read the picture: {0}")]
+    Picture(#[from] image::ImageError),
+    /// libavif reported a problem.
+    #[error("couldn't encode to AVIF: {0}")]
+    Avif(String),
 }
 
 /// Encodes a song to an Opus file.
