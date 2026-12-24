@@ -9,6 +9,7 @@
 //! | 48 kHz | 44.1 kHz | |
 //! | 88.2 or 176.4 kHz | 44.1 kHz | much faster |
 //! | 96 or 192 kHz | 48 kHz | much faster |
+//! | 48 kHz | 16 kHz | for speech, [`Full`] only |
 //!
 //! For others, see [`convert!`](crate::convert!).
 
@@ -53,7 +54,8 @@ pub struct Resampler<const FROM: u32, const TO: u32, Q: Convert<FROM, TO> = Fast
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't convert from {FROM} to {TO} Hz",
     label = "no filters for this conversion",
-    note = "`sincope::convert!` can add conversions to your own quality"
+    note = "`Fast` keeps everything up to 20 kHz, so both rates must be above 40 kHz. `Full` has no such limit",
+    note = "`sincope::convert!` adds other conversions"
 )]
 pub trait Convert<const FROM: u32, const TO: u32>: Quality {
     /// What does the work.
@@ -140,11 +142,50 @@ impl<const FROM: u32, const TO: u32, Q: Convert<FROM, TO>> fmt::Debug for Resamp
     }
 }
 
-/// Builds the filters for a conversion, and implements [`Convert`].
+/// Adds conversions that aren't built in.
+///
+/// Name a quality of your own, one to copy, and the conversions it needs:
+///
+/// ```
+/// use sincope::{Full, Resampler, convert};
+///
+/// convert! {
+///     /// For speech recognition.
+///     pub struct Speech: Full;
+///
+///     48_000 => 8_000;
+///     32_000 => 16_000;
+/// }
+///
+/// let resampler = Resampler::<32_000, 16_000, Speech>::new();
+/// ```
+///
+/// It has to be a new type, because Rust doesn't let other crates add conversions
+/// to [`Fast`] and [`Full`].
+///
+/// # Halving
+///
+/// Exactly half the rate can be much faster, with `halve` at the end. It needs
+/// [`Folding::AbovePassband`](crate::quality::Folding::AbovePassband), as in
+/// [`Fast`]. A quarter works too, in two steps:
+///
+/// ```
+/// # use sincope::{Fast, convert};
+/// convert! {
+///     struct Mine: Fast;
+///
+///     96_000 => 48_000, halve;
+///     192_000 => 96_000 => 48_000, halve, halve;
+/// }
+/// ```
+///
+/// # Your own quality
+///
+/// If you implement [`Quality`] yourself, add conversions one by one:
 ///
 /// ```
 /// use sincope::{
-///     Resampler, convert,
+///     convert,
 ///     quality::{Folding, Passband, Profile, Quality},
 /// };
 ///
@@ -158,24 +199,35 @@ impl<const FROM: u32, const TO: u32, Q: Convert<FROM, TO>> fmt::Debug for Resamp
 ///     };
 /// }
 ///
-/// // Works for any two rates.
 /// convert!(Mine: 48_000 => 32_000);
-/// // Much faster, for exactly half the rate. Needs `Folding::AbovePassband`.
 /// convert!(Mine: 96_000 => 48_000, halve);
-/// // In two steps.
-/// convert!(Mine: 192_000 => 96_000 => 48_000, halve, halve);
-///
-/// let resampler = Resampler::<48_000, 32_000, Mine>::new();
 /// ```
 ///
-/// Rust only allows this for your own types. To add a conversion to [`Fast`],
-/// make a new quality with the same [`Profile`](crate::quality::Profile).
+/// # Compile time
 ///
 /// The table has one row for each step until the rates line up again. From 44.1 to
 /// 48 kHz that is 160 rows. From 44.1 to 47.999 kHz it would be 47,999, which
 /// takes very long to compile.
 #[macro_export]
 macro_rules! convert {
+    // Define a quality, then add each conversion with the rules below.
+    (
+        $(#[$meta:meta])*
+        $visibility:vis struct $name:ident: $like:ty;
+        $($from:literal $(=> $to:literal)+ $(, $step:ident)*;)+
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, Default)]
+        $visibility struct $name;
+
+        impl $crate::quality::Quality for $name {
+            const PROFILE: $crate::quality::Profile =
+                <$like as $crate::quality::Quality>::PROFILE;
+        }
+
+        $($crate::convert!($name: $from $(=> $to)+ $(, $step)*);)+
+    };
+
     ($quality:ty: $from:literal => $to:literal) => {
         const _: () = {
             $crate::convert!(@ratio TABLE, Ratio, $from, $to,
@@ -285,3 +337,4 @@ convert!(Full: 88_200 => 44_100);
 convert!(Full: 96_000 => 48_000);
 convert!(Full: 176_400 => 88_200 => 44_100, halve, ratio);
 convert!(Full: 192_000 => 96_000 => 48_000, halve, ratio);
+convert!(Full: 48_000 => 16_000);

@@ -148,7 +148,8 @@ impl<const PAIRS: usize> HalfBand<PAIRS> {
     pub const fn new(filter: &WindowedSinc) -> Self {
         assert!(
             filter.bandwidth == 0.5,
-            "the passband and stopband must add up to half the sample rate"
+            "halving needs a passband and stopband that add up to half the sample rate. \
+             In `convert!`, use `Folding::AbovePassband` as in `Fast`, or leave out `halve`"
         );
         assert!(
             PAIRS >= filter.pairs(),

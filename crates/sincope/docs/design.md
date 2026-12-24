@@ -38,6 +38,8 @@ let mut stereo = Channels::<_, 2>::new(mono.clone());
 
 An earlier sketch had a name for each conversion, such as `Cd48k`. The rates themselves are easier to read, and there is nothing to look up.
 
+`convert!` makes a new type for each custom quality. That can't be avoided: Rust only lets a crate implement `Convert` for `Full` if it owns one of the two. The macro at least writes the type for you.
+
 ## Decisions
 
 - **`f32` only** to start with.
@@ -54,4 +56,5 @@ An earlier sketch had a name for each conversion, such as `Cd48k`. The rates the
 | 44.1 kHz | 48 kHz | 160 filter rows | 160 longer rows |
 | 48 kHz | 44.1 kHz | 147 filter rows | 147 longer rows |
 | 96 or 88.2 kHz | half | one halving | one long row |
+| 48 kHz | 16 kHz | not possible, there is nothing up to 20 kHz | one row |
 | 192 or 176.4 kHz | a quarter | two halvings | one halving, then one long row |
