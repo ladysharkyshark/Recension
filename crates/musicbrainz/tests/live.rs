@@ -29,6 +29,11 @@ fn asks_the_real_one() {
     let id = album.id.parse().unwrap();
     assert_eq!(client.release(id).unwrap().as_ref(), Some(edition));
 
+    let credits = client.credits(id).unwrap().unwrap();
+    assert!(!credits.release.genres.is_empty());
+    let mut people = credits.tracks.values().flat_map(|track| &track.people);
+    assert!(people.any(|person| person.role == "producer"));
+
     let tracks = &edition.discs[0].tracks;
     let lengths: Option<Vec<_>> = tracks.iter().map(|track| track.length).collect();
     let same_lengths = client.search_lengths(&lengths.unwrap()).unwrap();

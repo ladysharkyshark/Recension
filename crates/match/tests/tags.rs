@@ -2,6 +2,7 @@
 
 use recension_core::tags::Tags;
 use recension_match::compare::Place;
+use recension_match::credits::{About, Credits, Genre, Person, Work};
 use recension_match::release::{Artist, Disc, Label, Release, Track};
 use recension_match::tags::{apply, changes, fields};
 
@@ -71,7 +72,11 @@ fn release() -> Release {
 fn has_the_same_tags_as_picard() {
     let mut tags = Tags::default();
     let place = Place { disc: 0, track: 1 };
-    apply(&mut tags, &fields(&release(), place), |_| false);
+    apply(
+        &mut tags,
+        &fields(&release(), &Credits::default(), place),
+        |_| false,
+    );
     let expected = self::tags(&[
         ("TITLE", "Sing"),
         ("ARTIST", "Slowdive & Brian Eno"),
@@ -116,7 +121,11 @@ fn has_the_same_tags_as_picard() {
 fn tracks_without_an_artist_have_that_of_the_release() {
     let mut tags = Tags::default();
     let place = Place { disc: 0, track: 0 };
-    apply(&mut tags, &fields(&release(), place), |_| false);
+    apply(
+        &mut tags,
+        &fields(&release(), &Credits::default(), place),
+        |_| false,
+    );
     assert_eq!(tags.named("ARTIST").collect::<Vec<_>>(), ["Slowdive"]);
     assert_eq!(
         tags.named("MUSICBRAINZ_ARTISTID").collect::<Vec<_>>(),
@@ -131,7 +140,7 @@ fn marks_compilations() {
         artists: vec![artist(various, "Various Artists")],
         ..release()
     };
-    let fields = fields(&release, Place { disc: 0, track: 0 });
+    let fields = fields(&release, &Credits::default(), Place { disc: 0, track: 0 });
     let field = fields.iter().find(|field| field.name == "COMPILATION");
     assert_eq!(field.unwrap().values, ["1"]);
 }
@@ -145,7 +154,7 @@ fn keeps_whatever_the_release_does_not_know() {
         ("Album Artist", "slowdive"),
         ("LABEL", "Mine"),
     ]);
-    let fields = fields(&release(), Place { disc: 0, track: 1 });
+    let fields = fields(&release(), &Credits::default(), Place { disc: 0, track: 1 });
     let mut after = before.clone();
     apply(&mut after, &fields, |name| name == "LABEL");
     let named = |name| after.named(name).collect::<Vec<_>>();
@@ -158,7 +167,7 @@ fn keeps_whatever_the_release_does_not_know() {
 
 #[test]
 fn shows_only_real_changes() {
-    let fields = fields(&release(), Place { disc: 0, track: 1 });
+    let fields = fields(&release(), &Credits::default(), Place { disc: 0, track: 1 });
     let mut tags = Tags::default();
     apply(&mut tags, &fields, |_| false);
     assert_eq!(changes(&tags, &fields), []);
@@ -181,4 +190,157 @@ fn reads_releases_that_were_saved_earlier() {
     let release: Release = serde_json::from_str(saved).unwrap();
     assert_eq!(release.discs[0].tracks[0].artist, "h");
     assert_eq!(release.first_date, None);
+}
+
+fn person(role: &str, details: &[&str], name: &str) -> Person {
+    Person {
+        name: name.to_owned(),
+        sort_name: format!("{name}, sorted"),
+        role: role.to_owned(),
+        details: details.iter().map(|&detail| detail.to_owned()).collect(),
+    }
+}
+
+fn genre(name: &str, votes: i32) -> Genre {
+    Genre {
+        name: name.to_owned(),
+        votes,
+    }
+}
+
+/// The tags that only come from the credits. The song is the second on the first
+/// disc.
+fn credited(release: About, artist_genres: Vec<Genre>, track: About) -> Tags {
+    let credits = Credits {
+        release,
+        artist_genres,
+        tracks: [("track 2".to_owned(), track)].into(),
+    };
+    let place = Place { disc: 0, track: 1 };
+    let known = fields(&self::release(), &Credits::default(), place);
+    let mut fields = fields(&self::release(), &credits, place);
+    fields.retain(|field| !known.contains(field));
+    let mut tags = Tags::default();
+    apply(&mut tags, &fields, |_| false);
+    tags
+}
+
+fn people(people: Vec<Person>) -> About {
+    About {
+        people,
+        ..About::default()
+    }
+}
+
+#[test]
+fn credits_people_for_what_they_did() {
+    let tags = credited(
+        people(vec![
+            person("producer", &["co"], "Eno"),
+            person("mastering", &[], "Ludwig"),
+            person("design/illustration", &[], "Oliver"),
+        ]),
+        Vec::new(),
+        people(vec![
+            person("producer", &[], "Eno"),
+            person("producer", &[], "Halstead"),
+            person("engineer", &["assistant"], "Hall"),
+            person("mix", &[], "Buller"),
+            person("instrument", &["guest", "synthesizer", "piano"], "Eno"),
+            person("instrument", &["bass", "drums", "guitar"], "Chaplin"),
+            person("vocal", &[], "Goswell"),
+            person("vocal", &["solo"], "Halstead"),
+            person("performer", &[], "Savill"),
+            person("performing orchestra", &[], "LSO"),
+            person("concertmaster", &[], "Nolan"),
+        ]),
+    );
+    let expected = self::tags(&[
+        ("PRODUCER", "Eno"),
+        ("PRODUCER", "Halstead"),
+        ("ENGINEER", "Ludwig"),
+        ("ENGINEER", "Hall"),
+        ("MIXER", "Buller"),
+        ("PERFORMER", "Eno (guest synthesizer and piano)"),
+        ("PERFORMER", "Chaplin (bass, drums and guitar)"),
+        ("PERFORMER", "Goswell (vocals)"),
+        ("PERFORMER", "Halstead (solo vocals)"),
+        ("PERFORMER", "Savill"),
+        ("PERFORMER", "LSO (orchestra)"),
+        ("PERFORMER", "Nolan (concertmaster)"),
+    ]);
+    assert_eq!(tags, expected);
+}
+
+#[test]
+fn credits_dj_mixers_on_their_discs() {
+    let mixers = vec![
+        person("mix-DJ", &["medium 1"], "Sasha"),
+        person("mix-DJ", &["medium 2"], "Digweed"),
+        person("mix-DJ", &[], "Both"),
+    ];
+    let tags = credited(people(mixers), Vec::new(), About::default());
+    assert_eq!(
+        tags,
+        self::tags(&[("DJMIXER", "Sasha"), ("DJMIXER", "Both")])
+    );
+}
+
+#[test]
+fn credits_the_writers_of_works() {
+    let work = |is_instrumental| About {
+        works: vec![Work {
+            id: "work".to_owned(),
+            title: "Sing".to_owned(),
+            languages: vec!["eng".to_owned()],
+            is_instrumental,
+            people: vec![
+                person("composer", &[], "Eno"),
+                person("lyricist", &[], "Halstead"),
+                person("writer", &[], "Slowdive"),
+            ],
+        }],
+        licenses: vec!["https://creativecommons.org/licenses/by/4.0/".to_owned()],
+        ..About::default()
+    };
+    let sung = credited(About::default(), Vec::new(), work(false));
+    let expected = self::tags(&[
+        ("WORK", "Sing"),
+        ("MUSICBRAINZ_WORKID", "work"),
+        ("LANGUAGE", "eng"),
+        ("COMPOSERSORT", "Eno, sorted"),
+        ("COMPOSER", "Eno"),
+        ("LYRICIST", "Halstead"),
+        ("WRITER", "Slowdive"),
+        ("LICENSE", "https://creativecommons.org/licenses/by/4.0/"),
+    ]);
+    assert_eq!(sung, expected);
+    let instrumental = credited(About::default(), Vec::new(), work(true));
+    assert_eq!(instrumental.named("LYRICIST").count(), 0);
+    assert_eq!(instrumental.named("LANGUAGE").collect::<Vec<_>>(), ["zxx"]);
+}
+
+#[test]
+fn picks_the_genres_with_the_most_votes() {
+    let about = |genres| About {
+        genres,
+        ..About::default()
+    };
+    let album = about(vec![
+        genre("dream pop", 9),
+        genre("shoegaze", 11),
+        genre("ambient", 2),
+        genre("rock", 2),
+        genre("noise", 1),
+        genre("polka", 1),
+    ]);
+    let song = about(vec![genre("rock", 1), genre("polka", -1), genre("r&b", 3)]);
+    let artist = vec![genre("children's music", 1)];
+    let named = |tags: Tags| tags.named("GENRE").map(str::to_owned).collect::<Vec<_>>();
+    assert_eq!(
+        named(credited(album, artist.clone(), song)),
+        ["Shoegaze", "Dream Pop", "R&B", "Rock", "Ambient"]
+    );
+    let nothing = credited(About::default(), artist, About::default());
+    assert_eq!(named(nothing), ["Children's Music"]);
 }

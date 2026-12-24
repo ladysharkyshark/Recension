@@ -17,10 +17,10 @@ use musicbrainz_api::endpoint::Endpoint;
 use musicbrainz_api::ids::Mbid;
 use musicbrainz_api::model;
 use musicbrainz_api::query::{
-    Browse, DiscLookup, Limit, Lookup, ReleaseBrowseInc, ReleaseInc, Search,
+    Browse, DiscLookup, Limit, Lookup, Rel, RelLevel, ReleaseBrowseInc, ReleaseInc, Search,
 };
 use musicbrainz_api::transport::{BlockingTransport, TransportErrorKind};
-use recension_match::Release;
+use recension_match::{Credits, Release};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +40,9 @@ const KEEP_SEARCHES: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Changes whenever [`Release`] gets new fields, so that saved answers without them
 /// aren't used.
 const RELEASES: u32 = 2;
+
+/// The same for [`Credits`].
+const CREDITS: u32 = 1;
 
 /// Releases rarely change.
 const KEEP_RELEASES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
@@ -217,6 +220,27 @@ impl<T: BlockingTransport + 'static> Client<'_, T> {
             .with(ReleaseInc::ReleaseGroups);
         let question = format!("release {RELEASES} {id}");
         self.ask(&question, KEEP_RELEASES, lookup, convert::release)
+    }
+
+    /// Who made the songs of a release, and their genres. Nothing if there's no
+    /// release with this ID.
+    ///
+    /// # Errors
+    ///
+    /// If there is no answer.
+    pub fn credits(&self, id: Mbid<model::Release>) -> Result<Option<Credits>, Error> {
+        let lookup = Lookup::new(id)
+            .with(ReleaseInc::Recordings)
+            .with(ReleaseInc::ReleaseGroups)
+            .with(ReleaseInc::ArtistCredits)
+            .with(ReleaseInc::Genres)
+            .with(ReleaseInc::Rel(Rel::Artist))
+            .with(ReleaseInc::Rel(Rel::Work))
+            .with(ReleaseInc::Rel(Rel::Url))
+            .with(ReleaseInc::Level(RelLevel::Recording))
+            .with(ReleaseInc::Level(RelLevel::Work));
+        let question = format!("credits {CREDITS} {id}");
+        self.ask(&question, KEEP_RELEASES, lookup, convert::credits)
     }
 
     /// The saved answer, or a new one. `None` means that the thing in question

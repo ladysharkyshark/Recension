@@ -127,8 +127,12 @@ barcodes, track lengths and release IDs, and nothing else from the files.
 
 ## Tags and names
 
-A release gives a song the same tags as Picard does by default, except for producers and
-other relationships. Everything it says nothing about stays, and any tag can be kept.
+A release gives a song the same tags as Picard does by default, including producers,
+performers, writers and other credits. Unlike Picard, mastering and recording engineers
+count as engineers, and genres are on: up to five, those with the most votes first. If
+nobody voted for the song or the album, the genres of the artist are used. Credits and
+genres take one more request for each album, once its release is certain. Everything the
+release says nothing about stays, and any tag can be kept.
 
 `core::names` turns tags into paths, with a template like the one of `morg`:
 

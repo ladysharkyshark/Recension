@@ -10,6 +10,7 @@
 //! | [`release`] | Describes a release |
 //! | [`compare`] | Compares the files with one release |
 //! | [`pick`](mod@pick) | Compares them with many, and picks one |
+//! | [`credits`] | Knows who made the songs, and their genres |
 //! | [`preview`] | Shows what a release would change |
 //! | [`tags`] | Knows the tags for each song on a release |
 //!
@@ -17,6 +18,7 @@
 #![forbid(unsafe_code)]
 
 pub mod compare;
+pub mod credits;
 pub mod files;
 pub mod pick;
 pub mod preview;
@@ -25,6 +27,7 @@ pub mod tags;
 mod title;
 
 pub use compare::Comparison;
+pub use credits::Credits;
 pub use files::Files;
 pub use pick::{Matches, Preferences, pick};
 pub use release::Release;

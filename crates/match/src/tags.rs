@@ -1,13 +1,14 @@
 //! The tags that a release has for a song.
 //!
 //! They are the same ones that [Picard writes][picard] without any plugins or changed
-//! settings, except for producers and the like.
+//! settings, and those from [`credits`].
 //!
 //! [picard]: https://picard-docs.musicbrainz.org/en/appendices/tag_mapping.html
 
 use recension_core::tags::Tags;
 
 use crate::compare::Place;
+use crate::credits::{self, Credits};
 use crate::release::{Artist, Release};
 
 /// The MusicBrainz ID of "Various Artists".
@@ -33,14 +34,14 @@ pub struct Change {
     pub after: Vec<String>,
 }
 
-/// What `release` says about the track at `place`. Whatever it doesn't know is
-/// left out.
+/// What `release` and its `credits` say about the track at `place`. Whatever they
+/// don't know is left out.
 ///
 /// # Panics
 ///
 /// If there's no such track.
 #[must_use]
-pub fn fields(release: &Release, place: Place) -> Vec<Field> {
+pub fn fields(release: &Release, credits: &Credits, place: Place) -> Vec<Field> {
     let disc = &release.discs[place.disc];
     let track = &disc.tracks[place.track];
     // Tracks can leave this out if it's the same as for the release.
@@ -109,7 +110,9 @@ pub fn fields(release: &Release, place: Place) -> Vec<Field> {
         ("MUSICBRAINZ_TRACKID", one(&track.recording)),
         ("MUSICBRAINZ_RELEASETRACKID", one(&track.id)),
     ];
-    let fields = fields.into_iter().map(|(name, mut values)| {
+    let fields = fields.into_iter();
+    let fields = fields.chain(credits::fields(credits, release, place));
+    let fields = fields.map(|(name, mut values)| {
         values.retain(|value| !value.is_empty());
         Field { name, values }
     });
