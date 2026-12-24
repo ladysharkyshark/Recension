@@ -6,6 +6,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::thread;
 
 use image::{Rgb, RgbImage};
 use recension_testkit::flac::Flac;
@@ -23,9 +24,17 @@ fn main() {
     };
     let folder = Path::new(&folder);
     assert!(!folder.exists(), "the folder already exists");
-    for number in 0..count.parse().expect("a number of albums") {
-        album(folder, number);
-    }
+    let count: usize = count.parse().expect("a number of albums");
+    let threads = thread::available_parallelism().map_or(1, usize::from);
+    thread::scope(|scope| {
+        for first in 0..threads {
+            scope.spawn(move || {
+                for number in (first..count).step_by(threads) {
+                    album(folder, number);
+                }
+            });
+        }
+    });
 }
 
 /// Random enough for this, and the same every time.

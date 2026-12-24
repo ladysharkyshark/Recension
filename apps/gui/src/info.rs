@@ -95,7 +95,7 @@ impl MainWindow {
     }
 
     /// The large cover, or the small one until that's there.
-    fn info_cover(&self, window: &Window, cx: &mut Context<Self>) -> Cover {
+    pub fn info_cover(&self, window: &Window, cx: &mut Context<Self>) -> Cover {
         let Some(album) = self.selected_album() else {
             return Cover::Missing;
         };

@@ -14,8 +14,8 @@ use gpui_kit::component::table::{DataTable, TableEvent, TableState};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size, StyledExt, TitleBar, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Decorations, Entity, SharedString, Subscription, TestSupportExt, Window,
-    div, px,
+    AnyElement, Context, Decorations, Entity, Pixels, SharedString, Subscription, TestSupportExt,
+    Window, div, px,
 };
 use recension_engine::config::{Change, FirstPage, Folders};
 use recension_engine::core::library::{AlbumOrder, Filter, Library};
@@ -26,14 +26,15 @@ use recension_engine::scan::{Event, Options};
 use recension_engine::{Engine, Error, RunningScan};
 
 use crate::artists::Artists;
-use crate::covers::CoverStore;
+use crate::covers::{CoverStore, Loaded};
 use crate::folder::{Chosen, FolderField};
 use crate::info::{self, Selected, Tab};
 use crate::list::List;
+use crate::part::Part;
 use crate::rows::{Kind, Rows};
 use crate::settings::apply_theme;
 use crate::shelf::Shelf;
-use crate::sidebar::{Page, thousands};
+use crate::sidebar::{self, Page, thousands};
 use crate::{Scan, Search};
 
 /// How often to look at what a scan is doing.
@@ -41,6 +42,8 @@ const POLL: Duration = Duration::from_millis(100);
 
 /// How many warnings to show after a scan.
 const MOST_WARNINGS: usize = 5;
+
+const TOOLBAR: Pixels = px(52.);
 
 /// A sidebar, a page with a list, and details about one thing in it.
 pub struct MainWindow {
@@ -72,6 +75,11 @@ pub struct MainWindow {
     is_first_load: bool,
     pub scan: Option<CurrentScan>,
     message: Option<Message>,
+    sidebar: Entity<Part>,
+    toolbar: Entity<Part>,
+    /// Everything below the toolbar, apart from the details.
+    pub content: Entity<Part>,
+    details: Entity<Part>,
     _subscriptions: [Subscription; 5],
 }
 
@@ -119,9 +127,12 @@ impl MainWindow {
             cx.observe_window_appearance(window, |this, window, cx| {
                 apply_theme(this.engine.config().theme, window, cx);
             }),
-            cx.observe(&covers, |this, _, cx| {
+            cx.subscribe(&covers, |this, _, Loaded(album), cx| {
                 this.table.update(cx, |_, cx| cx.notify());
-                cx.notify();
+                this.content.update(cx, |_, cx| cx.notify());
+                if this.selected_album() == Some(*album) {
+                    this.details.update(cx, |_, cx| cx.notify());
+                }
             }),
         ];
         let mut this = Self {
@@ -147,6 +158,10 @@ impl MainWindow {
             is_first_load: true,
             scan: None,
             message: None,
+            sidebar: Part::new(|this, _, cx| this.render_sidebar(cx).into_any_element(), cx),
+            toolbar: Part::new(|this, _, cx| this.render_toolbar(cx).into_any_element(), cx),
+            content: Part::new(|this, window, cx| this.render_content(window, cx), cx),
+            details: Part::new(|this, window, cx| this.render_info(window, cx), cx),
             _subscriptions: subscriptions,
         };
         this.load(cx);
@@ -313,7 +328,11 @@ impl MainWindow {
     fn load(&mut self, cx: &mut Context<Self>) {
         self.is_loading = true;
         let engine = self.engine.clone();
-        let library = cx.background_spawn(async move { Ok((engine.library()?, engine.covers()?)) });
+        let library = cx.background_spawn(async move {
+            let library = engine.library()?;
+            let covers = engine.covers(&library)?;
+            Ok((library, covers))
+        });
         cx.spawn(async move |this, cx| {
             let library = library.await;
             // If the window is gone, nobody needs it.
@@ -407,7 +426,8 @@ impl MainWindow {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let bar = h_flex()
-            .h(px(52.))
+            .w_full()
+            .h(TOOLBAR)
             .flex_none()
             .pl_5()
             .pr_3()
@@ -602,10 +622,7 @@ impl MainWindow {
     }
 
     fn render_content(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let is_empty = self.page != Page::Settings
-            && self.library.tracks().is_empty()
-            && self.library.unreadable().is_empty();
-        if is_empty {
+        if self.page != Page::Settings && self.is_empty() {
             let is_busy = self.is_loading || self.scan.is_some();
             return v_flex()
                 .size_full()
@@ -630,26 +647,31 @@ impl MainWindow {
                 .accessibility_label(self.page.title())
                 .into_any_element()
         };
-        let list = match self.page {
-            Page::Settings => return self.render_settings(cx),
-            Page::ToFix(kind) => return self.render_to_fix(kind, window, cx),
+        if self.has_details() {
+            // Keeps its cover from being forgotten, because the details may not
+            // be drawn again for a long time.
+            self.info_cover(window, cx);
+        }
+        match self.page {
+            Page::Settings => self.render_settings(cx),
+            Page::ToFix(kind) => self.render_to_fix(kind, window, cx),
             Page::Artists => self.render_artists(cx),
             Page::Albums if !self.shows_table => self.render_shelf(cx),
             Page::Albums => table(px(44.)),
             Page::Tracks => table(px(32.)),
-        };
-        h_flex()
-            .size_full()
-            .items_start()
-            .child(div().flex_1().min_w_0().h_full().child(list))
-            .child(
-                div()
-                    .w(info::WIDTH)
-                    .h_full()
-                    .flex_none()
-                    .child(self.render_info(window, cx)),
-            )
-            .into_any_element()
+        }
+    }
+
+    /// Whether the page has details about the selected thing next to it.
+    fn has_details(&self) -> bool {
+        match self.page {
+            Page::Settings | Page::ToFix(_) => false,
+            Page::Artists | Page::Albums | Page::Tracks => !self.is_empty(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.library.tracks().is_empty() && self.library.unreadable().is_empty()
     }
 }
 
@@ -674,18 +696,39 @@ impl Render for MainWindow {
                     .flex_1()
                     .min_h_0()
                     .items_start()
-                    .child(self.render_sidebar(cx))
+                    .child(Part::show(
+                        &self.sidebar,
+                        |it| it.w(sidebar::WIDTH).h_full(),
+                        window,
+                    ))
                     .child(
                         v_flex()
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(self.render_toolbar(cx))
+                            .child(Part::show(
+                                &self.toolbar,
+                                |it| it.w_full().h(TOOLBAR),
+                                window,
+                            ))
                             .child(
-                                div()
+                                h_flex()
                                     .flex_1()
                                     .min_h_0()
-                                    .child(self.render_content(window, cx)),
+                                    .w_full()
+                                    .items_start()
+                                    .child(Part::show(
+                                        &self.content,
+                                        |it| it.flex_1().min_w_0().h_full(),
+                                        window,
+                                    ))
+                                    .when(self.has_details(), |row| {
+                                        row.child(Part::show(
+                                            &self.details,
+                                            |it| it.flex_none().w(info::WIDTH).h_full(),
+                                            window,
+                                        ))
+                                    }),
                             ),
                     ),
             )

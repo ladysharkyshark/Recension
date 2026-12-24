@@ -5,10 +5,11 @@
 //! nothing else.
 #![forbid(unsafe_code)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use recension_core::library::Unreadable;
@@ -197,7 +198,11 @@ impl Index {
         // In the same order, so that both can be read side by side.
         let mut tag_query = db.prepare("SELECT * FROM tag ORDER BY file, position")?;
         let mut tag_rows = tag_query.query([])?;
-        let mut next_tag = tag_rows.next()?.map(tag).transpose()?;
+        let mut names = HashSet::new();
+        let mut next_tag = tag_rows
+            .next()?
+            .map(|row| tag(row, &mut names))
+            .transpose()?;
 
         let mut everything = Everything::default();
         let mut rows = query.query([])?;
@@ -210,7 +215,10 @@ impl Index {
                 let mut entries = Vec::new();
                 while let Some((_, entry)) = next_tag.take_if(|(file, _)| *file == id) {
                     entries.push(entry?);
-                    next_tag = tag_rows.next()?.map(tag).transpose()?;
+                    next_tag = tag_rows
+                        .next()?
+                        .map(|row| tag(row, &mut names))
+                        .transpose()?;
                 }
                 everything.tracks.push(Track {
                     path,
@@ -307,7 +315,7 @@ fn save(db: &Transaction<'_>, record: &Record) -> Result<(), Error> {
     let mut insert = db.prepare_cached("INSERT INTO tag VALUES (?, ?, ?, ?)")?;
     for (position, entry) in tags.entries().iter().enumerate() {
         let (name, value) = match entry {
-            Entry::Field { name, value } => (Some(name), value.as_bytes()),
+            Entry::Field { name, value } => (Some(&**name), value.as_bytes()),
             Entry::Malformed(bytes) => (None, &bytes[..]),
         };
         insert.execute(params![id, position, name, value])?;
@@ -323,12 +331,20 @@ fn path(row: &Row<'_>) -> rusqlite::Result<PathBuf> {
 /// Which file a tag belongs to, and the tag.
 type FileTag = (i64, Result<Entry, Error>);
 
-fn tag(row: &Row<'_>) -> rusqlite::Result<FileTag> {
+/// Reuses `names`, because there are only a few different ones.
+fn tag(row: &Row<'_>, names: &mut HashSet<Arc<str>>) -> rusqlite::Result<FileTag> {
     let value: Vec<u8> = row.get("value")?;
-    let entry = match row.get("name")? {
-        Some(name) => String::from_utf8(value)
-            .map(|value| Entry::Field { name, value })
-            .map_err(|_| Error::Damaged("a tag isn't text")),
+    let entry = match row.get_ref("name")?.as_str_or_null()? {
+        Some(name) => {
+            let name = names.get(name).cloned().unwrap_or_else(|| {
+                let name = Arc::from(name);
+                names.insert(Arc::clone(&name));
+                name
+            });
+            String::from_utf8(value)
+                .map(|value| Entry::Field { name, value })
+                .map_err(|_| Error::Damaged("a tag isn't text"))
+        }
         None => Ok(Entry::Malformed(value)),
     };
     Ok((row.get("file")?, entry))

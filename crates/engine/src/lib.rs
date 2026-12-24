@@ -13,7 +13,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread::{self, JoinHandle};
 
 pub use recension_core as core;
-use recension_core::library::Library;
+use recension_core::library::{CoverSource, Library};
 use recension_index::Index;
 
 pub mod config;
@@ -134,13 +134,21 @@ impl Engine {
         Ok(self.open_index()?.is_empty()?)
     }
 
-    /// The covers of the albums in [`library`](Self::library).
+    /// The covers of the albums in `library`.
     ///
     /// # Errors
     ///
     /// If the index can't be read.
-    pub fn covers(&self) -> Result<Covers, Error> {
-        let stamps = self.open_index()?.stamps()?;
+    pub fn covers(&self, library: &Library) -> Result<Covers, Error> {
+        let mut all = self.open_index()?.stamps()?;
+        let albums = library.albums().iter();
+        let stamps = albums
+            .flat_map(|album| library.cover_sources(album))
+            .filter_map(|source| {
+                let (CoverSource::File(path) | CoverSource::Embedded(path)) = source;
+                all.remove_entry(&path)
+            })
+            .collect();
         let disk = Disk::new(self.config.library.clone());
         Ok(Covers::new(disk, self.config.covers.clone(), stamps))
     }

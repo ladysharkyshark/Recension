@@ -1,13 +1,13 @@
 //! Recension in a window.
 //!
 //! This only shows things and passes clicks on. The engine does everything else.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)] // Only `return_large_buffers` may, to change a setting of the allocator.
 
 use gpui_kit::component::{ActiveTheme, Theme, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     App, Bounds, Context, KeyBinding, SharedString, Window, WindowBounds, WindowOptions, actions,
-    px, size,
+    px,
 };
 use recension_engine::config::{self, Config, Folders};
 use recension_engine::{Engine, Error};
@@ -20,6 +20,7 @@ mod list;
 mod main_window;
 #[cfg(feature = "measure")]
 mod measure;
+mod part;
 mod problems;
 mod rows;
 mod settings;
@@ -46,6 +47,8 @@ actions!(
 );
 
 fn main() {
+    #[cfg(target_env = "gnu")]
+    return_large_buffers();
     let folders = Folders::from_env();
     let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
     app.run(move |cx| {
@@ -87,14 +90,37 @@ fn init(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
 
+/// Gives memory for large pictures back to the system right after using it.
+///
+/// glibc only does that until the first one is freed. Then it starts to keep
+/// them, separately for each background thread, which was 180 MB with 16
+/// threads after making a few hundred small covers.
+#[cfg(target_env = "gnu")]
+fn return_large_buffers() {
+    #[allow(unsafe_code)] // The only place in the crate.
+    // SAFETY: This only sets a number, before there are other threads. If it
+    // fails, the app just uses more memory.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, 256 << 10);
+    }
+}
+
 fn open<V: Render>(
     cx: &mut App,
     build: impl FnOnce(&mut Window, &mut App) -> gpui_kit::Entity<V> + 'static,
 ) {
-    let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+    let size = gpui_kit::size(px(1280.), px(800.));
+    // The whole screen, because that's the most work.
+    #[cfg(feature = "measure")]
+    let size = cx.primary_display().map_or(size, |it| it.bounds().size);
+    let bounds = Bounds::centered(None, size, cx);
+    let window_bounds = match cfg!(feature = "measure") {
+        true => WindowBounds::Fullscreen(bounds),
+        false => WindowBounds::Windowed(bounds),
+    };
     let options = WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(size(px(900.), px(500.))),
+        window_bounds: Some(window_bounds),
+        window_min_size: Some(gpui_kit::size(px(900.), px(500.))),
         app_id: Some("recension".to_owned()),
         titlebar: Some(gpui_kit::TitlebarOptions {
             title: Some("Recension".into()),

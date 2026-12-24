@@ -87,7 +87,7 @@ fn audio(codec: Codec, properties: &FileProperties) -> Audio {
 
 fn ogg(audio: Audio, comments: &VorbisComments) -> Contents {
     let field = |(name, value): (&str, &str)| Entry::Field {
-        name: name.to_owned(),
+        name: name.into(),
         value: value.to_owned(),
     };
     Contents {
@@ -125,7 +125,7 @@ fn translate(file: &TaggedFile) -> Tags {
             let is_known = known
                 .entries()
                 .iter()
-                .any(|entry| matches!(entry, Entry::Field { name: known, .. } if known == name));
+                .any(|entry| matches!(entry, Entry::Field { name: known, .. } if **known == *name));
             if let (ItemValue::Text(value) | ItemValue::Locator(value), false) =
                 (item.value(), is_known)
             {

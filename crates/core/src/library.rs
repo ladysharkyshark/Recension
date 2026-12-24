@@ -628,6 +628,7 @@ fn search_text(track: &Track) -> String {
             text.push('\n');
         }
     }
+    text.shrink_to_fit();
     text
 }
 

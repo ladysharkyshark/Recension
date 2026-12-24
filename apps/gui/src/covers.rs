@@ -6,8 +6,8 @@ use std::sync::Arc;
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, App, Context, Entity, ObjectFit, Pixels, RenderImage, Rgba, Window, div, img, px,
-    relative, rgb,
+    AnyElement, App, Bounds, Context, Entity, EventEmitter, ObjectFit, Pixels, RenderImage, Rgba,
+    Window, div, fill, img, px, relative, rgb,
 };
 use image::{Frame, RgbImage, RgbaImage};
 use recension_engine::core::library::Library;
@@ -20,8 +20,13 @@ const MOST_AT_ONCE: usize = 4;
 /// again before their turn.
 const MOST_WAITING: usize = 200;
 
-/// How much memory covers may use, apart from those in sight.
-const MOST_BYTES: usize = 96 << 20;
+/// How much memory covers may use. The graphics card has a copy of each, so it's
+/// twice this. A 5K screen full of them needs 37 MB.
+const MOST_BYTES: usize = 48 << 20;
+
+/// How much is left after forgetting some. Finding the oldest ones takes a
+/// while, so this keeps it from happening for every new cover.
+const KEPT_BYTES: usize = 40 << 20;
 
 /// How much white text stands out from a cover's colour.
 const CONTRAST: f32 = 7.;
@@ -35,6 +40,8 @@ pub struct CoverStore {
     library: Arc<Library>,
     covers: Option<Arc<Covers>>,
     known: HashMap<Key, Known>,
+    /// How much memory they use.
+    bytes: usize,
     /// The next one is the last one.
     waiting: Vec<Key>,
     loading: usize,
@@ -47,6 +54,11 @@ pub struct CoverStore {
     /// Increases with every new library.
     generation: u64,
 }
+
+/// The cover of the album at this position arrived.
+pub struct Loaded(pub usize);
+
+impl EventEmitter<Loaded> for CoverStore {}
 
 struct Known {
     cover: Cover,
@@ -91,7 +103,6 @@ impl CoverStore {
         let clean = cx.background_spawn(async move { drop(covers.clean()) });
         clean.detach();
         self.load_next(cx);
-        cx.notify();
     }
 
     /// The cover of an album, `size` pixels large. If it isn't there yet, this
@@ -152,11 +163,16 @@ impl CoverStore {
                 let _ = this.update(cx, |this, cx| {
                     this.loading -= 1;
                     if this.generation == generation {
+                        if let Cover::Ready(picture) = &cover {
+                            this.bytes += bytes(picture);
+                        }
                         this.remember(key, cover);
-                        this.forget_old_ones();
+                        if this.bytes > MOST_BYTES {
+                            this.forget_old_ones();
+                        }
                     }
                     this.load_next(cx);
-                    cx.notify();
+                    cx.emit(Loaded(album));
                 });
             })
             .detach();
@@ -199,17 +215,13 @@ impl CoverStore {
                 _ => None,
             })
             .collect();
-        let mut total: usize = ready.iter().map(|(_, _, bytes)| bytes).sum();
-        if total <= MOST_BYTES {
-            return;
-        }
         ready.sort_unstable();
         for (_, key, bytes) in ready {
-            if total <= MOST_BYTES {
+            if self.bytes <= KEPT_BYTES {
                 break;
             }
             self.known.remove(&key);
-            total -= bytes;
+            self.bytes -= bytes;
         }
     }
 }
@@ -233,6 +245,33 @@ fn prepare(picture: &RgbImage) -> Picture {
     }
 }
 
+/// The cover of an album, as far as it's there.
+pub fn find(
+    store: &Entity<CoverStore>,
+    album: usize,
+    size: Pixels,
+    window: &Window,
+    cx: &mut App,
+) -> Cover {
+    let scale = window.scale_factor();
+    store.update(cx, |store, cx| store.get(album, size, scale, cx))
+}
+
+/// Paints a cover without an element. Missing ones need [`draw`].
+pub fn paint(cover: &Cover, square: Bounds<Pixels>, window: &mut Window, cx: &App) {
+    match cover {
+        Cover::Loading => {
+            window.paint_quad(fill(square, cx.theme().muted).corner_radii(px(4.)));
+        }
+        Cover::Ready(Picture { image, .. }) => {
+            let inside = ObjectFit::Contain.get_bounds(square, image.size(0));
+            // This only fails if it's too large for the graphics card.
+            let _ = window.paint_image(square, inside, px(4.).into(), Arc::clone(image), 0, false);
+        }
+        Cover::Missing => {}
+    }
+}
+
 /// Draws the cover of an album as a square.
 pub fn render(
     store: &Entity<CoverStore>,
@@ -241,8 +280,7 @@ pub fn render(
     window: &Window,
     cx: &mut App,
 ) -> AnyElement {
-    let scale = window.scale_factor();
-    let cover = store.update(cx, |store, cx| store.get(album, size, scale, cx));
+    let cover = find(store, album, size, window, cx);
     draw(&cover, size, cx)
 }
 

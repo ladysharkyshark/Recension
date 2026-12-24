@@ -3,6 +3,8 @@
 //! [`Tags`] keeps everything exactly as it was in the file. [`Key`] knows which
 //! names mean what.
 
+use std::sync::Arc;
+
 /// The tags of one file, in their original order.
 ///
 /// Names repeat, and their case is whatever the file used. Every format uses
@@ -17,8 +19,8 @@ pub struct Tags {
 pub enum Entry {
     /// A name and a value.
     Field {
-        /// The name, such as `TITLE`.
-        name: String,
+        /// The name, such as `TITLE`. Shared, because every track has the same.
+        name: Arc<str>,
         /// The value, which may be empty.
         value: String,
     },
@@ -29,7 +31,7 @@ pub enum Entry {
 
 impl Tags {
     /// Adds a field at the end.
-    pub fn push(&mut self, name: impl Into<String>, value: impl Into<String>) {
+    pub fn push(&mut self, name: impl Into<Arc<str>>, value: impl Into<String>) {
         self.entries.push(Entry::Field {
             name: name.into(),
             value: value.into(),
@@ -79,9 +81,10 @@ impl Tags {
 
 impl FromIterator<Entry> for Tags {
     fn from_iter<I: IntoIterator<Item = Entry>>(entries: I) -> Self {
-        Self {
-            entries: entries.into_iter().collect(),
-        }
+        let mut entries: Vec<_> = entries.into_iter().collect();
+        // Up to half of it can be unused, which adds up over a whole library.
+        entries.shrink_to_fit();
+        Self { entries }
     }
 }
 
