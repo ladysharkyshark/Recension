@@ -10,6 +10,8 @@ publish = false
 workspace = true
 
 [dependencies]
+siphasher = "1.0.5"
+thiserror = "2.0.24"
 unicode-normalization = "0.1.26"
 
 [dev-dependencies]
