@@ -19,6 +19,8 @@ pub struct Config {
     pub library: PathBuf,
     /// The index file.
     pub index: PathBuf,
+    /// A folder for small versions of covers. It can be deleted at any time.
+    pub covers: PathBuf,
     /// What the window starts with.
     pub first_page: FirstPage,
     /// The window's colours.
@@ -164,6 +166,7 @@ pub struct Folders {
     home: PathBuf,
     config: PathBuf,
     data: PathBuf,
+    cache: PathBuf,
 }
 
 impl Folders {
@@ -188,6 +191,7 @@ impl Folders {
         Ok(Self {
             config: folder("XDG_CONFIG_HOME").unwrap_or_else(|| home.join(".config")),
             data: folder("XDG_DATA_HOME").unwrap_or_else(|| home.join(".local/share")),
+            cache: folder("XDG_CACHE_HOME").unwrap_or_else(|| home.join(".cache")),
             home,
         })
     }
@@ -266,6 +270,7 @@ impl Config {
         Ok(Self {
             library,
             index: folders.data.join("recension/index.db"),
+            covers: folders.cache.join("recension/covers"),
             first_page: values.first_page,
             theme: values.theme,
         })

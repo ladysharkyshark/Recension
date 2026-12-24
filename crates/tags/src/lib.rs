@@ -63,3 +63,18 @@ pub fn read<R: Read + Seek>(mut file: R) -> Result<Contents, Error> {
     file.rewind()?;
     other::read(file)
 }
+
+/// Reads the picture inside of any audio file: the front cover, or else the
+/// first one. This returns the content of an image file, in whatever format.
+///
+/// # Errors
+///
+/// If the file can't be read, is damaged, or isn't in a supported format.
+pub fn read_cover<R: Read + Seek>(file: R) -> Result<Option<Vec<u8>>, Error> {
+    let mut file = BufReader::new(file);
+    if let Some(cover) = flac::read_cover(&mut file)? {
+        return Ok(cover);
+    }
+    file.rewind()?;
+    other::read_cover(file)
+}

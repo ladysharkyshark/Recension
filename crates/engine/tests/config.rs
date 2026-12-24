@@ -134,5 +134,5 @@ fn refuses_unusable_libraries() {
     let error = refuses(Path::new("~/musci"));
     assert!(matches!(error, Error::Config(config::Error::NotAFolder(_))));
     // The index would be inside it.
-    assert!(matches!(refuses(Path::new("~")), Error::IndexInLibrary(_)));
+    assert!(matches!(refuses(Path::new("~")), Error::InsideLibrary(_)));
 }

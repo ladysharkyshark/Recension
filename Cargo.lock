@@ -6092,6 +6092,7 @@ dependencies = [
 name = "recension-engine"
 version = "0.0.0"
 dependencies = [
+ "image",
  "proptest",
  "recension-core",
  "recension-index",

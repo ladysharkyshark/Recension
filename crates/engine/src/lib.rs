@@ -1,7 +1,7 @@
 //! Everything Recension does. The CLI and the GUI only call this.
 //!
 //! [`Engine`] is the way in. It never writes to the music library: the only
-//! file it changes is its own index.
+//! files it changes are its own index, settings and small covers.
 #![forbid(unsafe_code)]
 
 use std::fs;
@@ -17,10 +17,12 @@ use recension_core::library::Library;
 use recension_index::Index;
 
 pub mod config;
+pub mod covers;
 pub mod files;
 pub mod scan;
 
 use config::Config;
+use covers::Covers;
 use files::Disk;
 use scan::{Event, Options, Summary};
 
@@ -45,9 +47,9 @@ pub enum Error {
         /// What the system said.
         error: io::Error,
     },
-    /// The index would end up between the music.
-    #[error("the index can't be inside the music library: {}", .0.display())]
-    IndexInLibrary(PathBuf),
+    /// The index or the small covers would end up between the music.
+    #[error("Recension's own files can't be inside the music library: {}", .0.display())]
+    InsideLibrary(PathBuf),
 }
 
 /// Works on one music library.
@@ -61,10 +63,13 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// If the index would be inside the library.
+    /// If Recension's own files would be inside the library.
     pub fn new(config: Config) -> Result<Self, Error> {
-        if real_path(&config.index).starts_with(real_path(&config.library)) {
-            return Err(Error::IndexInLibrary(config.index));
+        let library = real_path(&config.library);
+        for own in [&config.index, &config.covers] {
+            if real_path(own).starts_with(&library) {
+                return Err(Error::InsideLibrary(own.clone()));
+            }
         }
         Ok(Self { config })
     }
@@ -92,6 +97,17 @@ impl Engine {
     /// If the index can't be read.
     pub fn needs_first_scan(&self) -> Result<bool, Error> {
         Ok(self.open_index()?.is_empty()?)
+    }
+
+    /// The covers of the albums in [`library`](Self::library).
+    ///
+    /// # Errors
+    ///
+    /// If the index can't be read.
+    pub fn covers(&self) -> Result<Covers, Error> {
+        let stamps = self.open_index()?.stamps()?;
+        let disk = Disk::new(self.config.library.clone());
+        Ok(Covers::new(disk, self.config.covers.clone(), stamps))
     }
 
     /// Brings the index up to date, on its own thread.

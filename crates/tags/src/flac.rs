@@ -32,6 +32,8 @@ pub enum Damage {
 const STREAM_INFO: u8 = 0;
 const COMMENTS: u8 = 4;
 const PICTURE: u8 = 6;
+/// The type of a [`PICTURE`], not of a block.
+const FRONT_COVER: u32 = 3;
 const FORBIDDEN: u8 = 127;
 
 /// Reads a FLAC file from its start, or returns `None` if it's something else.
@@ -95,6 +97,65 @@ pub fn read<R: Read + Seek>(file: &mut BufReader<R>, size: u64) -> Result<Option
         },
         tags: Tags::from_iter(entries),
     }))
+}
+
+/// Reads the front cover from a FLAC file, or else its first picture.
+///
+/// The outer `Option` is empty if this isn't FLAC, and the inner one if there's
+/// no picture.
+///
+/// # Errors
+///
+/// If the file can't be read or is damaged.
+pub fn read_cover<R: Read + Seek>(
+    file: &mut BufReader<R>,
+) -> Result<Option<Option<Vec<u8>>>, Error> {
+    if find_start(file)?.is_none() {
+        return Ok(None);
+    }
+    let mut first = None;
+    loop {
+        let [kind, length @ ..] = bytes::<4>(file)?;
+        let is_last = kind & 0x80 != 0;
+        let length = u32::from_be_bytes([0, length[0], length[1], length[2]]);
+        if kind & 0x7f == PICTURE {
+            let mut block = Vec::new();
+            file.take(length.into()).read_to_end(&mut block)?;
+            // A damaged picture doesn't stop us from finding a good one.
+            match picture(&block) {
+                Some((FRONT_COVER, image)) => return Ok(Some(Some(image.to_owned()))),
+                Some((_, image)) if first.is_none() => first = Some(image.to_owned()),
+                _ => {}
+            }
+        } else {
+            file.seek_relative(length.into())?;
+        }
+        if is_last {
+            return Ok(Some(first));
+        }
+    }
+}
+
+/// Section 8.8 of the RFC. Returns the type of the picture and the image.
+fn picture(block: &[u8]) -> Option<(u32, &[u8])> {
+    fn number(bytes: &mut &[u8]) -> Option<u32> {
+        let (number, rest) = bytes.split_first_chunk()?;
+        *bytes = rest;
+        Some(u32::from_be_bytes(*number))
+    }
+    fn sized<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
+        let size = number(bytes)?;
+        let (text, rest) = bytes.split_at_checked(size.try_into().ok()?)?;
+        *bytes = rest;
+        Some(text)
+    }
+    let mut rest = block;
+    let kind = number(&mut rest)?;
+    let _media_type = sized(&mut rest)?;
+    let _description = sized(&mut rest)?;
+    // Width, height, colour depth and number of colours, which are often wrong.
+    rest = rest.get(16..)?;
+    Some((kind, sized(&mut rest)?))
 }
 
 /// Moves past `fLaC` and returns whether there was an ID3 tag before it.

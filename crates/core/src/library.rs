@@ -67,6 +67,15 @@ pub struct Unreadable {
     pub error: String,
 }
 
+/// Where to find a picture of an album's cover.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum CoverSource {
+    /// In this file.
+    File(PathBuf),
+    /// Inside this track.
+    Embedded(PathBuf),
+}
+
 /// Someone in the library, and what they're on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Artist {
@@ -262,6 +271,18 @@ impl Library {
             (MissingLast(sort_name.cloned()), name.clone())
         });
         artists.into_iter().map(|(_, artist)| artist).collect()
+    }
+
+    /// Where an album's cover could be, with the best place first. The others
+    /// are for when that one is damaged.
+    #[must_use]
+    pub fn cover_sources(&self, album: &Album) -> Vec<CoverSource> {
+        let has_picture = |track: &&LibraryTrack| track.track.audio.has_picture;
+        let embedded = self.tracks[album.tracks.clone()].iter().find(has_picture);
+        let files = album.covers.iter().cloned().map(CoverSource::File);
+        files
+            .chain(embedded.map(|track| CoverSource::Embedded(track.track.path.clone())))
+            .collect()
     }
 
     /// The problems of an album and its tracks as text, like `no cover, no

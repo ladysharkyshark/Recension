@@ -51,13 +51,20 @@ impl Flac {
     /// Adds a picture that takes up this many bytes.
     #[must_use]
     pub fn picture(self, size: u32) -> Self {
+        self.image(3, &vec![0; size as usize])
+    }
+
+    /// Adds the content of an image file. Kind 3 is the front cover.
+    #[must_use]
+    pub fn image(self, kind: u32, image: &[u8]) -> Self {
+        let size = u32::try_from(image.len()).expect("a small image");
         let mut block = Vec::new();
-        block.extend(3_u32.to_be_bytes()); // front cover
+        block.extend(kind.to_be_bytes());
         block.extend(9_u32.to_be_bytes());
         block.extend(b"image/png");
         block.extend([0; 20]); // no description, size or colours
         block.extend(size.to_be_bytes());
-        block.resize(block.len() + size as usize, 0);
+        block.extend(image);
         self.block(6, block)
     }
 
