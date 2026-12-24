@@ -15,6 +15,12 @@ publish = false
 [lints]
 workspace = true
 
+[features]
+default = ["std"]
+# Checks at run time whether the CPU has AVX2, and uses it. Without this feature,
+# it is only used if you compile for it.
+std = []
+
 [lib]
 # Otherwise `cargo bench` passes criterion's options to the unit tests as well.
 bench = false

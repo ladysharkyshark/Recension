@@ -54,7 +54,7 @@ This was the biggest cause of the lost treble: a 20 kHz tone came out 2.9 dB too
 
 | Idea | Original | sincope |
 |---|---|---|
-| Multiply a stretch of input with a row, and add it up | `simd_dot_product` | `dot` |
+| Multiply a stretch of input with a row, and add it up | `simd_dot_product` | `dot`, and `block` for eight at once |
 | Silence before the start and after the end | | the same |
 
 ### Different
@@ -63,7 +63,13 @@ This was the biggest cause of the lost treble: a 20 kHz tone came out 2.9 dB too
 
 **The position is two whole numbers** instead of an `f64` that is added to for every sample, so it can't drift.
 
-**No SIMD code.** The original used `std::simd`. `dot` is a plain loop, and `algebraic_add` allows LLVM to vectorize it.
+**No SIMD code.** The original used `std::simd`. These are plain loops, and `algebraic_add` allows LLVM to vectorize them. In measurements, they were faster than the same thing written with `std::simd`.
+
+**Eight outputs at once.** The original computed one output at a time and vectorized within it, adding up the lanes at the end. `block` computes eight outputs that share a row, so there is nothing to add up and each weight is loaded once.
+
+**Halving has its own loop.** It skips the weights that are zero.
+
+**It finds out what the CPU can do.** The original was compiled for one kind of CPU. sincope uses AVX2 if it is there.
 
 **One channel at a time.** The original took all channels together and returned them interleaved. A stage handles one, which keeps it simple. Interleaving belongs in a layer above.
 
@@ -77,7 +83,22 @@ This was the biggest cause of the lost treble: a 20 kHz tone came out 2.9 dB too
 | Unwanted signal at 1 kHz | -88 dB | -141 dB |
 | Unwanted signal at 20 kHz | -48 dB | -128 dB |
 
+## Speed, next to soxr
+
+soxr's HQ setting uses a steeper filter than sincope does. Steeper means longer, so comparing the two directly isn't fair. This compares them with the same filter edges. It is the time for one minute of mono audio, on one core of a cloud server (Xeon), with soxr 0.1.3:
+
+| | sincope | sincope without AVX2 | soxr |
+|---|---|---|---|
+| 44.1 to 48 kHz, clean up to 20 kHz | 13 ms | 19 ms | 24 ms |
+| 44.1 to 48 kHz, as steep as soxr HQ | 24 ms | 38 ms | 24 ms |
+| 96 to 48 kHz, clean up to 20 kHz | 7 ms | 11 ms | 18 ms |
+| 96 to 48 kHz, as steep as soxr HQ | 37 ms | 68 ms | 16 ms |
+
+- **Clean up to 20 kHz** is what sincope is tuned for. Up to there, both are equally clean. Above it, unwanted signals get through.
+- **As steep as soxr HQ** also keeps the range above 20 kHz clean. soxr's time hardly depends on how steep the filter is, and sincope's does. For 96 to 48 kHz, the steep filter also can't skip any weights.
+- soxr's 32-bit code uses SSE, which handles 4 numbers at a time, like sincope without AVX2.
+
 ## Still to come
 
-- The fast loops. This version is simple on purpose, and slower than soxr
+- A steep filter that is as fast as soxr's for 96 to 48 kHz
 - Choosing a conversion by type, such as `Resampler<Cd48k, Fast>`
