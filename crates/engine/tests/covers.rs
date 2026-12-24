@@ -54,7 +54,7 @@ impl Setup {
     fn get(&self, size: u32) -> Result<Option<RgbImage>, Error> {
         let library = self.engine.library().unwrap();
         let sources = library.cover_sources(&library.albums()[0]);
-        self.engine.covers().unwrap().get(&sources, size)
+        self.engine.covers(&library).unwrap().get(&sources, size)
     }
 
     /// The colour in the middle, and the size.
@@ -122,7 +122,7 @@ fn prepares_covers() {
     let sources = library.cover_sources(&library.albums()[0]);
     setup
         .engine
-        .covers()
+        .covers(&library)
         .unwrap()
         .prepare(&sources, 100)
         .unwrap();
@@ -130,7 +130,7 @@ fn prepares_covers() {
     fs::remove_file(setup.folder.path().join("music/cover.png")).unwrap();
     setup
         .engine
-        .covers()
+        .covers(&library)
         .unwrap()
         .prepare(&sources, 100)
         .unwrap();
@@ -150,7 +150,8 @@ fn notices_a_new_cover_and_forgets_the_old_one() {
 
     let other = setup.folder.path().join("covers/notes.txt");
     fs::write(&other, "not ours").unwrap();
-    setup.engine.covers().unwrap().clean().unwrap();
+    let library = setup.engine.library().unwrap();
+    setup.engine.covers(&library).unwrap().clean().unwrap();
     assert_eq!(setup.cached(), 3);
     assert!(other.exists());
     assert_looks(&setup, BLUE, (100, 100));
@@ -242,6 +243,7 @@ fn leaves_the_library_alone() {
     let music = setup.folder.path().join("music");
     let before = names(&music);
     setup.look();
-    setup.engine.covers().unwrap().clean().unwrap();
+    let library = setup.engine.library().unwrap();
+    setup.engine.covers(&library).unwrap().clean().unwrap();
     assert_eq!(names(&music), before);
 }

@@ -2,7 +2,7 @@
 
 use gpui_kit::component::{ActiveTheme, StyledExt};
 use gpui_kit::prelude::*;
-use gpui_kit::{AnyElement, App, SharedString, div, px, rgb};
+use gpui_kit::{AnyElement, App, Rgba, SharedString, div, px, rgb};
 use recension_engine::core::library::{Album, Library};
 use recension_engine::core::problem::ProblemKind;
 
@@ -39,14 +39,19 @@ pub fn label(kind: ProblemKind, count: usize) -> SharedString {
     }
 }
 
-/// A small yellow label.
-pub fn badge(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+/// The colours of a small yellow label and its text.
+pub fn badge_colors(cx: &App) -> (Rgba, Rgba) {
     // The theme only has one yellow, and text on it would be hard to read.
-    let (background, color) = if cx.theme().is_dark() {
+    if cx.theme().is_dark() {
         (rgb(0x0042_2006), rgb(0x00fd_e68a))
     } else {
         (rgb(0x00fe_f3c7), rgb(0x0071_3f12))
-    };
+    }
+}
+
+/// A small yellow label.
+pub fn badge(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+    let (background, color) = badge_colors(cx);
     div()
         .px(px(6.))
         .py(px(1.))

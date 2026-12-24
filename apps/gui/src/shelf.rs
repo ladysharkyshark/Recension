@@ -3,18 +3,20 @@
 use std::ops::Range;
 
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::{ActiveTheme, ElementExt, StyledExt, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme, ElementExt, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, FocusHandle, KeyDownEvent, Pixels, ScrollStrategy, SharedString,
-    TestSupportExt, UniformListScrollHandle, Window, div, px, uniform_list,
+    AnyElement, App, BorderStyle, Bounds, Context, FocusHandle, FontWeight, KeyDownEvent, Pixels,
+    Point, ScrollStrategy, ShapedLine, SharedString, TestSupportExt, TextAlign, TextStyle,
+    TruncateFrom, UniformListScrollHandle, Window, canvas, div, fill, point, px, quad, size,
+    transparent_black, uniform_list,
 };
 use recension_engine::core::text::printable;
 
-use crate::covers;
+use crate::covers::{self, Cover};
 use crate::info::Selected;
 use crate::main_window::MainWindow;
-use crate::problems::{badge, summary};
+use crate::problems::{badge_colors, summary};
 use crate::sidebar::Page;
 
 /// The width and height of a cover.
@@ -25,6 +27,9 @@ const GAP: Pixels = px(16.);
 const MARGIN: Pixels = px(20.);
 /// From one row of covers to the next.
 const ROW: Pixels = px(198.);
+
+/// The ring around the selected one needs some room.
+const SPACE_ABOVE: Pixels = px(12.);
 
 /// Where the shelf is, and how large.
 pub struct Shelf {
@@ -117,8 +122,7 @@ impl MainWindow {
             .w_full()
             .items_start()
             .px(MARGIN)
-            // The ring around the selected one needs some room.
-            .pt(px(12.))
+            .pt(SPACE_ABOVE)
             .gap(self.shelf.gap())
             .children(
                 self.albums[first..last]
@@ -143,57 +147,37 @@ impl MainWindow {
         } else {
             printable(album.artist.as_deref().unwrap_or("Various artists"))
         };
-        let ring = cx.theme().list_active_border;
-        v_flex()
+        let cover = covers::find(&self.covers, position, COVER, window, cx);
+        let is_missing = matches!(cover, Cover::Missing);
+        let picture = is_missing.then(|| covers::draw(&cover, COVER, cx));
+        let tile = Tile {
+            cover,
+            is_selected,
+            title: title.clone(),
+            below: below.into(),
+            problems: summary(&self.library, album),
+        };
+        div()
             .id(("album", position))
             .test_support()
-            .aria_label(title.clone())
+            .aria_label(title)
             .w(COVER)
+            .h(ROW - SPACE_ABOVE)
             .flex_none()
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.select(Selected::Album(position), cx);
             }))
+            .children(picture)
             .child(
-                div()
-                    .relative()
-                    .child(covers::render(&self.covers, position, COVER, window, cx))
-                    .when(is_selected, |cover| {
-                        cover.child(
-                            div()
-                                .absolute()
-                                .top(px(-5.))
-                                .left(px(-5.))
-                                .size(COVER + px(10.))
-                                .rounded(px(8.))
-                                .border_3()
-                                .border_color(ring),
-                        )
-                    })
-                    .children(summary(&self.library, album).map(|text| {
-                        div()
-                            .absolute()
-                            .top(px(6.))
-                            .right(px(6.))
-                            .child(badge(text, cx))
-                    })),
-            )
-            .child(
-                div()
-                    .mt_2()
-                    .text_sm()
-                    .line_height(px(18.))
-                    .font_semibold()
-                    .truncate()
-                    .child(title),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .line_height(px(16.))
-                    .text_color(cx.theme().muted_foreground)
-                    .truncate()
-                    .child(below),
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, cx| tile.paint(bounds.origin, window, cx),
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full(),
             )
             .into_any_element()
     }
@@ -228,4 +212,82 @@ impl MainWindow {
         self.shelf.show(next);
         self.select(Selected::Album(self.albums[next]), cx);
     }
+}
+
+/// What there is to see of an album.
+///
+/// A large window shows a hundred of them, and draws all of them again for every
+/// step of scrolling. This paints them directly, because laying out an element
+/// for each cover and text took a fifth of the time for the whole window.
+struct Tile {
+    cover: Cover,
+    is_selected: bool,
+    title: SharedString,
+    below: SharedString,
+    problems: Option<SharedString>,
+}
+
+impl Tile {
+    fn paint(self, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        let square = Bounds::new(origin, size(COVER, COVER));
+        covers::paint(&self.cover, square, window, cx);
+        if self.is_selected {
+            window.paint_quad(quad(
+                square.dilate(px(5.)),
+                px(8.),
+                transparent_black(),
+                px(3.),
+                cx.theme().list_active_border,
+                BorderStyle::Solid,
+            ));
+        }
+        let rem = window.rem_size();
+        let (small, smaller) = (rem * 0.875, rem * 0.75);
+        let mut style = window.text_style();
+        if let Some(problems) = self.problems {
+            let (background, color) = badge_colors(cx);
+            style.font_weight = FontWeight::MEDIUM;
+            style.color = color.into();
+            let line = shape(problems, smaller, &style, COVER, window);
+            let area = size(line.width() + px(12.), px(21.));
+            let corner = square.top_right() + point(-px(6.) - area.width, px(6.));
+            window.paint_quad(fill(Bounds::new(corner, area), background).corner_radii(px(4.)));
+            write(&line, corner + point(px(6.), px(1.)), px(19.), window, cx);
+        }
+        style.font_weight = FontWeight::SEMIBOLD;
+        style.color = cx.theme().foreground;
+        let title = shape(self.title, small, &style, COVER, window);
+        let below_cover = square.bottom_left() + point(px(0.), px(8.));
+        write(&title, below_cover, px(18.), window, cx);
+        style.font_weight = FontWeight::NORMAL;
+        style.color = cx.theme().muted_foreground;
+        let below = shape(self.below, smaller, &style, COVER, window);
+        write(
+            &below,
+            below_cover + point(px(0.), px(18.)),
+            px(16.),
+            window,
+            cx,
+        );
+    }
+}
+
+/// Lays out one line, and shortens it if it's too long.
+fn shape(
+    text: SharedString,
+    font_size: Pixels,
+    style: &TextStyle,
+    width: Pixels,
+    window: &Window,
+) -> ShapedLine {
+    let system = window.text_system();
+    let run = [style.to_run(text.len())];
+    let mut wrapper = system.line_wrapper(style.font(), font_size);
+    let (text, run) = wrapper.truncate_line(text, width, "…", &run, TruncateFrom::End);
+    system.shape_line(text, font_size, &run, None)
+}
+
+fn write(line: &ShapedLine, at: Point<Pixels>, height: Pixels, window: &mut Window, cx: &mut App) {
+    // This only fails if a font can't be drawn, and then there's nothing to show.
+    let _ = line.paint(at, height, TextAlign::Left, None, window, cx);
 }

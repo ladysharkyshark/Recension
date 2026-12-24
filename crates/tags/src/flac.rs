@@ -256,7 +256,7 @@ fn parse_comment(comment: &[u8]) -> Entry {
         let (name, value) = str::from_utf8(comment).ok()?.split_once('=')?;
         let is_valid = !name.is_empty() && name.bytes().all(|b| matches!(b, 0x20..=0x7d));
         is_valid.then(|| Entry::Field {
-            name: name.to_owned(),
+            name: name.into(),
             value: value.to_owned(),
         })
     };

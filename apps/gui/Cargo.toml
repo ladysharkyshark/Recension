@@ -20,6 +20,9 @@ gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre"
 image = { version = "0.25.10", default-features = false }
 recension-engine = { path = "../../crates/engine" }
 
+[target.'cfg(target_env = "gnu")'.dependencies]
+libc = "0.2.192"
+
 [dev-dependencies]
 gpui-kit = { version = "1.1.0", default-features = false, features = ["test-support"] }
 recension-testkit = { path = "../../crates/testkit" }
