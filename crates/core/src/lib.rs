@@ -9,6 +9,7 @@
 //! | [`tags`] | What do a file's tags say? |
 //! | [`track`] | What do we know about one audio file? |
 //! | [`problem`] | What is missing or wrong? |
+//! | [`import`] | Where do the files of a new album go? |
 //! | [`library`] | Which tracks form an album, and which ones match a search? |
 //! | [`lossy`] | What has to change in the lossy copy? |
 //! | [`lyrics`] | Which lyrics does a song get? |
@@ -19,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 pub mod file;
+pub mod import;
 pub mod library;
 pub mod lossy;
 pub mod lyrics;
