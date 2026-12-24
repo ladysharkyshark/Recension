@@ -2,7 +2,7 @@
 name = "recension-codec"
 version = "0.0.0"
 edition = "2024"
-description = "Decodes lossless songs, and encodes them to Opus"
+description = "Decodes lossless songs and pictures, and encodes them to Opus and AVIF"
 repository = "https://github.com/ladysharkyshark/Recension"
 publish = false
 
@@ -10,6 +10,8 @@ publish = false
 workspace = true
 
 [dependencies]
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+libavif-sys = { version = "0.18.0", default-features = false, features = ["codec-aom"] }
 libflac-sys = { version = "0.3.4", default-features = false, features = ["build-flac"] }
 opusenc = { version = "0.3.1", features = ["encoder-options"] }
 recension-core = { path = "../core" }
