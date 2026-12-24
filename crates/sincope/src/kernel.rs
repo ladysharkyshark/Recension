@@ -57,9 +57,39 @@ macro_rules! for_this_cpu {
     };
 }
 
+for_this_cpu! {
+    /// Compute any number of outputs, starting at `row`, one at a time.
+    ///
+    /// `input` is as in [`block`].
+    fn singles<const UP, const DOWN, const TAPS>(
+        table: &Table<UP, TAPS>,
+        row: usize,
+        input: &[f32],
+        output: &mut [f32],
+    ) = singles_generic;
+}
+
+#[inline(always)]
+fn singles_generic<const UP: usize, const DOWN: usize, const TAPS: usize>(
+    table: &Table<UP, TAPS>,
+    mut row: usize,
+    input: &[f32],
+    output: &mut [f32],
+) {
+    let mut start = 0;
+    for output in output {
+        let samples = input[start..].first_chunk().expect("the caller checks");
+        *output = dot(samples, table.row(row));
+
+        row += DOWN;
+        start += row / UP;
+        row %= UP;
+    }
+}
+
 /// Multiply each sample with its weight and add everything up.
 #[inline(always)]
-pub(crate) fn dot<const TAPS: usize>(samples: &[f32; TAPS], weights: &[f32; TAPS]) -> f32 {
+fn dot<const TAPS: usize>(samples: &[f32; TAPS], weights: &[f32; TAPS]) -> f32 {
     let mut sum = 0.0_f32;
     for i in 0..TAPS {
         sum = sum.algebraic_add(samples[i].algebraic_mul(weights[i]));
