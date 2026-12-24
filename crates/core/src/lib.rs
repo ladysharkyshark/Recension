@@ -5,7 +5,7 @@
 //!
 //! | Module | Question it answers |
 //! |---|---|
-//! | [`file`] | What kind of file is this, judging by its name? |
+//! | [`file`](mod@file) | What kind of file is this, judging by its name? |
 //! | [`tags`] | What do a file's tags say? |
 //! | [`track`] | What do we know about one audio file? |
 //! | [`problem`] | What is missing or wrong? |
