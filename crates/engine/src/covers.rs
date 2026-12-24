@@ -194,6 +194,15 @@ impl Covers {
     }
 }
 
+/// Reads an image file, and makes it small enough like [`Covers::get`].
+///
+/// # Errors
+///
+/// If it's damaged, enormous, or in an unusual format.
+pub fn small(content: &[u8], size: u32) -> Result<RgbImage, Error> {
+    Ok(picture::shrink(picture::decode(content)?.pixels, size))
+}
+
 /// Undoes the naming from [`Covers::cached`]. Other files aren't ours.
 fn key_of(name: &str) -> Option<u64> {
     let (key, size) = name.strip_suffix(".jpg")?.split_once('-')?;

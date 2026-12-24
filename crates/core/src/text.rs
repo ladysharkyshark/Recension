@@ -62,6 +62,17 @@ pub fn duration(duration: Duration) -> String {
     }
 }
 
+/// Like `1.2 GB`.
+#[must_use]
+pub fn size(bytes: u64) -> String {
+    let megabytes = bytes.div_ceil(1_000_000);
+    if megabytes < 1000 {
+        format!("{megabytes} MB")
+    } else {
+        format!("{:.1} GB", megabytes as f64 / 1000.0)
+    }
+}
+
 /// Writes a number and what it counts, like `1 track` or `3 tracks`.
 #[must_use]
 pub fn count(number: usize, thing: &str) -> String {

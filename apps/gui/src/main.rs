@@ -13,9 +13,13 @@ use recension_engine::config::{self, Config, Folders};
 use recension_engine::{Engine, Error};
 
 mod artists;
+#[cfg(feature = "driver")]
+mod clicks;
 mod covers;
 mod folder;
+mod import;
 mod info;
+mod lines;
 mod list;
 mod lossy;
 mod main_window;

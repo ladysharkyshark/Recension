@@ -1,22 +1,18 @@
 //! The page that updates the lossy copy.
 
-use std::ops::Range;
 use std::sync::mpsc::TryRecvError;
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
-use gpui_kit::{
-    AnyElement, Context, SharedString, TestSupportExt, UniformListScrollHandle, div, px,
-    uniform_list,
-};
+use gpui_kit::{AnyElement, Context, SharedString, TestSupportExt, div, px};
 use recension_engine::Running;
-use recension_engine::core::text::{count, printable};
+use recension_engine::core::text::count;
 use recension_engine::lossy::{Prepared, run};
 use recension_engine::scan;
 
+use crate::lines::{Line, Lines};
 use crate::main_window::{MainWindow, POLL};
 use crate::sentence;
 
@@ -41,35 +37,7 @@ pub enum Step {
 pub struct Lossy {
     pub step: Step,
     /// What the list says.
-    lines: Vec<Line>,
-    scroll: UniformListScrollHandle,
-}
-
-#[derive(Clone)]
-struct Line {
-    what: SharedString,
-    file: SharedString,
-    details: SharedString,
-    /// Whether this needs attention.
-    is_warning: bool,
-}
-
-impl Line {
-    fn new(what: &'static str, file: &std::path::Path, details: &str) -> Self {
-        Self {
-            what: what.into(),
-            file: printable(&file.to_string_lossy()).into(),
-            details: printable(details).into(),
-            is_warning: false,
-        }
-    }
-
-    fn warning(what: &'static str, file: &std::path::Path, details: &str) -> Self {
-        Self {
-            is_warning: true,
-            ..Self::new(what, file, details)
-        }
-    }
+    lines: Lines,
 }
 
 impl Lossy {
@@ -80,13 +48,12 @@ impl Lossy {
 
     /// Goes to the next step, and fills the list.
     fn go_to(&mut self, step: Step) {
-        self.lines = match &step {
+        self.lines = Lines::new(match &step {
             Step::Planned { prepared, .. } => plan_lines(prepared),
             Step::Done(summary) => summary_lines(summary),
             _ => Vec::new(),
-        };
+        });
         self.step = step;
-        self.scroll = UniformListScrollHandle::new();
     }
 
     /// Returns whether it's still going.
@@ -335,7 +302,11 @@ impl MainWindow {
             .child(self.render_lossy_buttons(cx));
         page.child(top)
             .when(!self.lossy.lines.is_empty(), |page| {
-                page.child(self.render_lossy_lines(cx))
+                page.child(
+                    self.lossy
+                        .lines
+                        .render("lossy-line", |this| &this.lossy.lines, cx),
+                )
             })
             .into_any_element()
     }
@@ -402,54 +373,5 @@ impl MainWindow {
                     })),
             ),
         }
-    }
-
-    fn render_lossy_lines(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let rows = cx.processor(|this, range: Range<usize>, _, cx| {
-            let theme = cx.theme();
-            let (muted, warning) = (theme.muted_foreground, theme.warning);
-            let rows = this.lossy.lines[range.clone()].iter().zip(range);
-            let rows = rows.map(|(line, index)| {
-                let label = format!("{} {} {}", line.what, line.file, line.details);
-                h_flex()
-                    .id(("lossy-line", index))
-                    .test_support()
-                    .aria_label(SharedString::from(label))
-                    .w_full()
-                    .h(px(28.))
-                    .px_7()
-                    .gap_3()
-                    .text_sm()
-                    .child(
-                        div()
-                            .w(px(72.))
-                            .flex_none()
-                            .text_color(if line.is_warning { warning } else { muted })
-                            .child(line.what.clone()),
-                    )
-                    .child(div().min_w_0().truncate().child(line.file.clone()))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_color(muted)
-                            .child(line.details.clone()),
-                    )
-            });
-            rows.collect::<Vec<_>>()
-        });
-        div()
-            .relative()
-            .flex_1()
-            .min_h_0()
-            .border_t_1()
-            .border_color(cx.theme().border)
-            .child(
-                uniform_list("lossy-lines", self.lossy.lines.len(), rows)
-                    .track_scroll(&self.lossy.scroll)
-                    .size_full(),
-            )
-            .vertical_scrollbar(&self.lossy.scroll)
     }
 }

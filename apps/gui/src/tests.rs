@@ -11,14 +11,15 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::table::TableState;
 use gpui_kit::test::{TestEventExt, TestQueryExt, TestWindowExt};
 use gpui_kit::{
-    App, AppContext, Context, Entity, MouseButton, Role, TestAppContext, Window, WindowHandle, px,
-    size,
+    App, AppContext, Context, Entity, ExternalPaths, FileDropEvent, InputEvent, MouseButton, Role,
+    ScrollDelta, TestAppContext, Window, WindowHandle, point, px, size,
 };
 use image::{ImageFormat, Rgb, RgbImage};
 use recension_engine::Engine;
 use recension_engine::config::{self, Config, FirstPage, Folders};
 use recension_engine::core::library::AlbumOrder;
 use recension_engine::core::problem::ProblemKind;
+use recension_engine::core::tags::Key;
 use recension_engine::scan::Options;
 use recension_testkit::flac::Flac;
 use recension_testkit::musicbrainz::{self, SECOND, save_answers};
@@ -607,14 +608,6 @@ fn open_lossy<'a>(setup: &Setup, cx: &'a mut TestAppContext) -> Tester<'a> {
     tester
 }
 
-fn lossy_lines(tester: &mut Tester) -> Vec<String> {
-    tester.with(|window, _| {
-        let lines = (0..100_usize).map_while(|index| window.try_find(("lossy-line", index)));
-        let labels = lines.map(|line| line.label().unwrap_or_default().trim().to_owned());
-        labels.collect()
-    })
-}
-
 #[gpui_kit::test]
 fn updates_the_lossy_copy(cx: &mut TestAppContext) {
     let setup = setup();
@@ -637,7 +630,7 @@ fn updates_the_lossy_copy(cx: &mut TestAppContext) {
 
     tester.click("plan-lossy");
     tester.wait_for_scan();
-    let lines = lossy_lines(&mut tester);
+    let lines = lines_of(&mut tester, "lossy-line");
     assert!(
         lines
             .iter()
@@ -675,7 +668,7 @@ fn updates_the_lossy_copy(cx: &mut TestAppContext) {
     // This is the trash of this test, not of whoever runs it.
     let trashed = setup.folders.data().join("Trash/files/holiday.txt");
     assert_eq!(fs::read(trashed).unwrap(), b"mine");
-    let lines = lossy_lines(&mut tester);
+    let lines = lines_of(&mut tester, "lossy-line");
     assert!(
         lines
             .iter()
@@ -690,7 +683,7 @@ fn updates_the_lossy_copy(cx: &mut TestAppContext) {
     // What failed is still to do, but the rest isn't.
     tester.click("plan-lossy");
     tester.wait_for_scan();
-    let lines = lossy_lines(&mut tester);
+    let lines = lines_of(&mut tester, "lossy-line");
     let has = |line: &str| lines.iter().any(|other| other == line);
     assert!(has("Encode Homogenic/2.opus"), "{lines:?}");
     assert!(!has("Encode Homogenic/1.opus"), "{lines:?}");
@@ -814,6 +807,198 @@ fn takes_a_link_to_a_release(cx: &mut TestAppContext) {
     // Only looking doesn't choose it.
     tester.click("leave-release");
     assert!(tester.label("pick").starts_with("1997-09-22, US, CD"));
+}
+
+/// New music, and a library with one song.
+fn open_import<'a>(setup: &Setup, cx: &'a mut TestAppContext) -> Tester<'a> {
+    let music = setup.folder.path().join("music");
+    fs::remove_dir_all(music.join("Homogenic")).unwrap();
+    save_answers(&setup.folder.path().join(".cache/recension/musicbrainz"));
+    musicbrainz::write_new_album(&setup.folder.path().join("new/Homogenic"));
+    setup.engine.scan(Options::default()).finish().unwrap();
+    Tester::open(setup, cx)
+}
+
+/// Drops the new music onto the window, and finds its releases.
+fn drop_new_music(setup: &Setup, tester: &mut Tester) {
+    let folder = setup.folder.path().join("new");
+    tester.with(|window, cx| {
+        let position = point(px(600.), px(400.));
+        let paths = ExternalPaths([folder].into_iter().collect());
+        for event in [
+            FileDropEvent::Entered { position, paths },
+            FileDropEvent::Pending { position },
+            FileDropEvent::Submit { position },
+        ] {
+            window.dispatch_event(event.to_platform_input(), cx);
+        }
+    });
+    tester.wait_for_scan();
+}
+
+fn lines_of(tester: &mut Tester, id: &'static str) -> Vec<String> {
+    tester.with(|window, _| {
+        let lines = (0..100_usize).map_while(|index| window.try_find((id, index)));
+        let labels = lines.map(|line| line.label().unwrap_or_default().trim().to_owned());
+        labels.collect()
+    })
+}
+
+#[gpui_kit::test]
+fn imports_dropped_folders(cx: &mut TestAppContext) {
+    let setup = setup();
+    let mut tester = open_import(&setup, cx);
+    drop_new_music(&setup, &mut tester);
+    assert_eq!(tester.label("import-status"), "1 of 1 album, 2 songs");
+
+    tester.click("find-import");
+    tester.wait_for_scan();
+    let status = tester.label("match-status");
+    assert_eq!(status, "Check this: 2 editions fit equally well");
+    tester.with(|window, cx| window.click(("edition", 1_usize), cx));
+    tester.wait_for_scan();
+    assert_eq!(tester.label("match-status"), "Chosen by you");
+
+    tester.click("import-next");
+    assert_eq!(tester.label("tag-ARTIST-all"), "Björk");
+    assert!(!tester.has("tag-MEDIA-all"));
+    tester.click("show-new-tags");
+    assert_eq!(tester.label("tag-MEDIA-all"), "CD");
+    tester.click("keep-ARTIST-all");
+    assert_eq!(tester.label("tag-ARTIST-all"), "Stays the same");
+
+    // Going back doesn't forget anything.
+    tester.click("import-back");
+    tester.click("import-back");
+    tester.click("find-import");
+    assert_eq!(tester.label("match-status"), "Chosen by you");
+    tester.click("import-next");
+    tester.click("import-next");
+    let plan = lines_of(&mut tester, "import-line");
+    let song = "New Björk/Homogenic/01 - Hunter.flac from 0.flac, FLAC 16/44.1";
+    assert_eq!(plan[..2], ["Homogenic", song], "{plan:?}");
+    assert!(plan.last().unwrap().ends_with("rip.log"), "{plan:?}");
+    let album = setup.folder.path().join("music/Björk/Homogenic");
+    assert!(!album.exists());
+
+    tester.click("run-import");
+    tester.wait_for_scan();
+    assert_eq!(tester.label("import-status"), "Imported 1 album");
+    assert_eq!(fs::read_dir(&album).unwrap().count(), 5);
+    let original = setup.folder.path().join("new/Homogenic/0.flac");
+    assert!(original.exists());
+    let library = setup.engine.library().unwrap();
+    let tracks = library.tracks().iter();
+    let track = tracks
+        .map(|track| &track.track)
+        .find(|track| track.path.starts_with("Björk"));
+    let tags = &track.unwrap().tags;
+    assert_eq!(tags.first(Key::Artist), Some("Bjork"));
+    assert_eq!(tags.first(Key::AlbumId), Some(SECOND));
+    tester.click("import-to-albums");
+    assert_eq!(tester.shelf(), ["Homogenic", "Dummy"]);
+}
+
+#[gpui_kit::test]
+fn asks_before_importing(cx: &mut TestAppContext) {
+    let setup = setup();
+    let mut tester = open_import(&setup, cx);
+    // An album that's there already.
+    write(
+        &setup.folder.path().join("music/Björk/Old/1.flac"),
+        &song("Björk", "Homogenic", "Hunter"),
+    );
+    drop_new_music(&setup, &mut tester);
+    tester.click("find-import");
+    tester.wait_for_scan();
+    tester.click("confirm-match");
+    // Finding real ones would go online.
+    let view = tester.view.clone();
+    let lyrics = ["[00:00.10]a", "[00:00.10]b"];
+    tester.with(|_, cx| view.update(cx, |main, _| main.importing.ask_about_lyrics(lyrics)));
+    tester.click("import-next");
+    tester.click("import-next");
+    let plan = lines_of(&mut tester, "import-line");
+    assert!(
+        plan.contains(&"Decide  it's already in the library".to_owned()),
+        "{plan:?}"
+    );
+    assert!(
+        plan.contains(&"Decide  which lyrics are right?".to_owned()),
+        "{plan:?}"
+    );
+    assert!(!tester.has("run-import"));
+
+    tester.click("import-back");
+    tester.with(|window, _| {
+        let songs = window.find(("duplicate", 4_usize));
+        assert_eq!(songs.label(), Some("Songs: 2 / 1"));
+    });
+    tester.click("duplicate-replace");
+    tester.with(|window, cx| {
+        let down = ScrollDelta::Pixels(point(px(0.), px(-400.)));
+        window.scroll("duplicate-replace", down, cx);
+    });
+    // Someone can change their mind.
+    tester.click("lyrics-0-2");
+    tester.click("lyrics-0-0");
+    tester.click("import-next");
+    let plan = lines_of(&mut tester, "import-line");
+    let trash = "Trash Björk/Old/1.flac the new one replaces it".to_owned();
+    assert!(plan.contains(&trash), "{plan:?}");
+    tester.click("run-import");
+    tester.wait_for_scan();
+    let result = lines_of(&mut tester, "import-result");
+    assert_eq!(result, ["Imported Homogenic"]);
+    let lyrics = setup
+        .folder
+        .path()
+        .join("music/Björk/Homogenic/01 - Hunter.lrc");
+    assert_eq!(fs::read_to_string(lyrics).unwrap(), "[00:00.10]a");
+    assert!(!setup.folder.path().join("music/Björk/Old/1.flac").exists());
+    let trashed = setup.folders.data().join("Trash/files/1.flac");
+    assert!(trashed.exists());
+}
+
+#[gpui_kit::test]
+fn an_import_uses_new_settings(cx: &mut TestAppContext) {
+    let setup = setup();
+    let mut tester = open_import(&setup, cx);
+    drop_new_music(&setup, &mut tester);
+    tester.click("find-import");
+    tester.wait_for_scan();
+    tester.click("import-next");
+    tester.click("import-next");
+    tester.click("settings");
+    tester.click("trash-them");
+    tester.click("name-template");
+    tester.with(|window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("New/$TrackTitle", cx);
+        window.press("enter", cx);
+    });
+    tester.click("import");
+    let plan = lines_of(&mut tester, "import-line");
+    assert!(plan[1].starts_with("New New/Hunter.flac"), "{plan:?}");
+    tester.click("run-import");
+    tester.wait_for_scan();
+    assert!(setup.folder.path().join("music/New/Hunter.flac").exists());
+    let new = setup.folder.path().join("new/Homogenic");
+    let left: Vec<_> = fs::read_dir(new).unwrap().collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+}
+
+#[gpui_kit::test]
+fn explains_why_a_folder_cannot_be_imported(cx: &mut TestAppContext) {
+    let setup = setup();
+    let mut tester = open_import(&setup, cx);
+    let new = setup.folder.path().join("new");
+    fs::remove_dir_all(&new).unwrap();
+    fs::create_dir(&new).unwrap();
+    drop_new_music(&setup, &mut tester);
+    let error = tester.label("import-error");
+    assert_eq!(error, "There's no music in there");
+    assert!(!tester.has("find-import"));
 }
 
 /// Without settings, the window asks for the folder first.

@@ -6,7 +6,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, h_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Div, FocusHandle, KeyDownEvent, Pixels, ScrollStrategy, Stateful,
+    AnyElement, Context, Div, FocusHandle, KeyDownEvent, Length, ScrollStrategy, Stateful,
     TestSupportExt, UniformListScrollHandle, Window, div, uniform_list,
 };
 
@@ -15,16 +15,16 @@ use crate::main_window::MainWindow;
 /// Where a list is.
 pub struct List {
     id: &'static str,
-    width: Pixels,
+    width: Length,
     scroll: UniformListScrollHandle,
     focus: FocusHandle,
 }
 
 impl List {
-    pub fn new(id: &'static str, width: Pixels, cx: &mut Context<MainWindow>) -> Self {
+    pub fn new(id: &'static str, width: impl Into<Length>, cx: &mut Context<MainWindow>) -> Self {
         Self {
             id,
-            width,
+            width: width.into(),
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
         }

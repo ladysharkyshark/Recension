@@ -103,3 +103,40 @@ pub fn album(titles: &[&str]) -> Vec<Vec<u8>> {
     });
     songs.collect()
 }
+
+/// Writes the album into a folder, with a file that nobody needs. The songs have sound,
+/// lyrics and a cover, so that an import doesn't have to go online for those. The
+/// artist is misspelled.
+///
+/// # Panics
+///
+/// If the folder can't be written.
+pub fn write_new_album(folder: &Path) {
+    fs::create_dir_all(folder).unwrap();
+    let write = |name: &str, content: &[u8]| fs::write(folder.join(name), content).unwrap();
+    let samples = [100, -100].repeat(44_100);
+    for (index, title) in ["Hunter", "Jóga"].iter().enumerate() {
+        let tags = [
+            format!("TITLE={title}"),
+            format!("TRACKNUMBER={}", index + 1),
+            "ARTIST=Bjork".to_owned(),
+            "ALBUM=Homogenic".to_owned(),
+            format!("MUSICBRAINZ_RELEASEGROUPID={GROUP}"),
+        ];
+        let song = Flac::default().comments(tags).sound(&samples);
+        write(&format!("{index}.flac"), &song.build());
+        write(
+            &format!("{index}.lrc"),
+            format!("[00:00.10]{title}").as_bytes(),
+        );
+    }
+    write("cover.png", PNG);
+    write("rip.log", b"all good");
+}
+
+/// The smallest picture.
+const PNG: &[u8] =
+    b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\
+    \x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0a\x49\x44\x41\
+    \x54\x78\x9c\x63\x60\x00\x00\x00\x02\x00\x01\x48\xaf\xa4\x71\x00\x00\x00\x00\x49\
+    \x45\x4e\x44\xae\x42\x60\x82";
