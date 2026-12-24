@@ -14,3 +14,15 @@ publish = false
 
 [lints]
 workspace = true
+
+[lib]
+# Otherwise `cargo bench` passes criterion's options to the unit tests as well.
+bench = false
+
+# Only for benchmarks. Users of the crate never download it.
+[dev-dependencies]
+criterion = "0.8.2"
+
+[[bench]]
+name = "convert"
+harness = false

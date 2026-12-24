@@ -25,3 +25,15 @@ jobs:
         run: cargo build -p sincope --target thumbv7em-none-eabihf
       - name: The diagrams match the code
         run: cargo run -p sincope --example figures && git diff --exit-code crates/sincope/docs/figures
+
+  benchmark:
+    # Both versions run on the same machine, because machines differ too much.
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal
+      - run: rustup default stable
+      - run: .github/scripts/compare-benchmarks.sh "origin/$GITHUB_BASE_REF"
