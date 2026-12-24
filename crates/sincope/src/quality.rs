@@ -22,8 +22,10 @@
 //! | 44.1 kHz | 48 kHz | 1.1 ms | 97 ms |
 //! | 48 kHz | 44.1 kHz | 1.1 ms | 97 ms |
 //! | 88.2 kHz | 44.1 kHz | 1.1 ms | 41 ms |
+//! | 88.2 kHz | 48 kHz | | 44 ms |
 //! | 96 kHz | 48 kHz | 0.6 ms | 37 ms |
 //! | 176.4 kHz | 44.1 kHz | 1.2 ms | 41 ms |
+//! | 176.4 kHz | 48 kHz | | 20 ms |
 //! | 192 kHz | 48 kHz | 0.7 ms | 38 ms |
 //! | 48 kHz | 16 kHz | | 47 ms |
 //!

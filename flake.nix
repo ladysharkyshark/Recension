@@ -35,14 +35,22 @@
           rust
           pkgs.jq # For compare-benchmarks.sh.
           pkgs.pkg-config
+          pkgs.cmake # Builds libFLAC.
+          pkgs.rustPlatform.bindgenHook # Finds libclang, for libopusenc's bindings.
         ];
 
-        # GPUI links to these.
         buildInputs = [
+          # GPUI links to these.
           pkgs.fontconfig
           pkgs.libxcb
           pkgs.libxkbcommon
+          # The codec crate links to this.
+          pkgs.libopus
+          pkgs.libopusenc
         ];
+
+        # opusenc-sys looks for libopus's headers here, but only asks for libopusenc's.
+        NIX_CFLAGS_COMPILE = "-I${pkgs.libopus.dev}/include/opus";
 
         # GPUI loads these while it runs, so the linker does not record where they are.
         LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
