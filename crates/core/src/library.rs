@@ -1,0 +1,420 @@
+//! Which tracks form an album, and which ones match a search.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use crate::file::{FileKind, is_cover, is_disc_folder};
+use crate::problem::{LyricsFiles, Problem, ProblemKind, check_track};
+use crate::tags::Key;
+use crate::text::fold;
+use crate::track::Track;
+
+/// Everything in a music library, sorted and checked.
+///
+/// This is a snapshot. After the files change, make a new one.
+#[derive(Clone, Debug, Default)]
+pub struct Library {
+    albums: Vec<Album>,
+    tracks: Vec<LibraryTrack>,
+    unreadable: Vec<Unreadable>,
+}
+
+/// Tracks that belong together.
+#[derive(Clone, Debug)]
+pub struct Album {
+    /// The folder with the album. If each disc has its own folder, this is the
+    /// one around them.
+    pub folder: PathBuf,
+    /// The title, if any track has one.
+    pub title: Option<String>,
+    /// The album artist. Without one, the artist that all tracks share.
+    pub artist: Option<String>,
+    /// The year it first came out, or else the year of this edition.
+    pub year: Option<u16>,
+    /// The album's ID on MusicBrainz.
+    pub musicbrainz_id: Option<String>,
+    /// Cover images in its folders.
+    pub covers: Vec<PathBuf>,
+    /// What's wrong with the album as a whole. Its tracks have their own lists.
+    pub problems: Vec<Problem>,
+    /// Which of [`Library::tracks`] belong to it. Never empty.
+    pub tracks: Range<usize>,
+}
+
+/// A track and its place in the library.
+#[derive(Clone, Debug)]
+pub struct LibraryTrack {
+    /// The track itself.
+    pub track: Track,
+    /// Its album's position in [`Library::albums`].
+    pub album: usize,
+    /// Lyrics files with the same name as the track.
+    pub lyrics: Vec<PathBuf>,
+    /// What's wrong with it.
+    pub problems: Vec<Problem>,
+    /// Folded text to search in. Line breaks separate the fields.
+    search_text: String,
+}
+
+/// An audio file that couldn't be read.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unreadable {
+    /// Where it is, relative to the library's folder.
+    pub path: PathBuf,
+    /// Why.
+    pub error: String,
+}
+
+/// What to look for.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Filter<'a> {
+    /// Words that must all appear, in any order. Case and accents don't matter.
+    pub text: &'a str,
+    /// Only show things with this kind of problem.
+    pub problem: Option<ProblemKind>,
+}
+
+/// What a [`Filter`] found, as positions in the library's lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Matches {
+    /// Albums with at least one matching track.
+    pub albums: Vec<usize>,
+    /// Matching tracks. A problem with the album counts for all its tracks.
+    pub tracks: Vec<usize>,
+    /// Unreadable files. Those only have a path to search in.
+    pub unreadable: Vec<usize>,
+}
+
+impl Library {
+    /// Sorts out what belongs together and checks everything.
+    ///
+    /// `other_files` are the paths of everything that isn't audio. All paths
+    /// have to be relative to the same folder. Their order doesn't matter.
+    #[must_use]
+    pub fn new(
+        tracks: Vec<Track>,
+        other_files: Vec<PathBuf>,
+        mut unreadable: Vec<Unreadable>,
+    ) -> Self {
+        let nearby = Nearby::new(other_files);
+
+        // Sorting needs the album's details, so work them out first.
+        let mut described: Vec<_> = group(tracks)
+            .into_iter()
+            .map(|(folder, mut tracks)| {
+                tracks.sort_by_cached_key(track_order);
+                (describe(folder, &tracks), tracks)
+            })
+            .collect();
+        described.sort_by_cached_key(|(album, tracks)| album_order(album, tracks));
+
+        let mut library = Self::default();
+        for (mut album, tracks) in described {
+            album.covers = nearby.covers(&album.folder, &tracks);
+            if album.covers.is_empty() {
+                let embedded = tracks.iter().any(|track| track.audio.has_picture);
+                album.problems.push(if embedded {
+                    Problem::EmbeddedCoverOnly
+                } else {
+                    Problem::NoCover
+                });
+            }
+
+            let start = library.tracks.len();
+            album.tracks = start..start + tracks.len();
+            for track in tracks {
+                let lyrics = nearby.lyrics(&track.path);
+                let has = |kind| lyrics.iter().any(|path| FileKind::of(path) == kind);
+                let files = LyricsFiles {
+                    synced: has(FileKind::SyncedLyrics),
+                    plain: has(FileKind::Text),
+                };
+                library.tracks.push(LibraryTrack {
+                    problems: check_track(&track, files),
+                    search_text: search_text(&track),
+                    album: library.albums.len(),
+                    lyrics,
+                    track,
+                });
+            }
+            library.albums.push(album);
+        }
+
+        unreadable.sort_by(|a, b| a.path.cmp(&b.path));
+        library.unreadable = unreadable;
+        library
+    }
+
+    /// The albums, by artist, then year, then title.
+    #[must_use]
+    pub fn albums(&self) -> &[Album] {
+        &self.albums
+    }
+
+    /// The tracks, in the order of their albums.
+    #[must_use]
+    pub fn tracks(&self) -> &[LibraryTrack] {
+        &self.tracks
+    }
+
+    /// The files that couldn't be read, by path.
+    #[must_use]
+    pub fn unreadable(&self) -> &[Unreadable] {
+        &self.unreadable
+    }
+
+    /// Everything that matches `filter`, in the library's order.
+    #[must_use]
+    pub fn find(&self, filter: Filter<'_>) -> Matches {
+        let text = fold(filter.text);
+        let words: Vec<&str> = text.split_whitespace().collect();
+        let mut matches = Matches::default();
+
+        for (index, track) in self.tracks.iter().enumerate() {
+            let has_problem = filter.problem.is_none_or(|kind| {
+                let album = &self.albums[track.album];
+                has_kind(&track.problems, kind) || has_kind(&album.problems, kind)
+            });
+            if has_problem && words.iter().all(|word| track.search_text.contains(word)) {
+                matches.tracks.push(index);
+                if matches.albums.last() != Some(&track.album) {
+                    matches.albums.push(track.album);
+                }
+            }
+        }
+
+        if matches!(filter.problem, None | Some(ProblemKind::Unreadable)) {
+            for (index, file) in self.unreadable.iter().enumerate() {
+                let path = fold(&file.path.to_string_lossy());
+                if words.iter().all(|word| path.contains(word)) {
+                    matches.unreadable.push(index);
+                }
+            }
+        }
+        matches
+    }
+
+    /// How many things have a problem of this kind: albums for
+    /// [`Cover`](ProblemKind::Cover), otherwise files.
+    #[must_use]
+    pub fn count(&self, kind: ProblemKind) -> usize {
+        match kind {
+            ProblemKind::Unreadable => self.unreadable.len(),
+            ProblemKind::Cover => {
+                let affected = |album: &&Album| has_kind(&album.problems, kind);
+                self.albums.iter().filter(affected).count()
+            }
+            _ => {
+                let affected = |track: &&LibraryTrack| has_kind(&track.problems, kind);
+                self.tracks.iter().filter(affected).count()
+            }
+        }
+    }
+}
+
+fn has_kind(problems: &[Problem], kind: ProblemKind) -> bool {
+    problems.iter().any(|problem| problem.kind() == kind)
+}
+
+/// What identifies an album within its folder.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Identity {
+    MusicBrainz(String),
+    Name(Name),
+}
+
+/// Folded album title and album artist. Blank if missing.
+type Name = (String, String);
+
+/// Puts tracks from the same album together.
+///
+/// The folder is part of an album's identity, so two copies of the same album
+/// stay visible as two albums.
+fn group(tracks: Vec<Track>) -> Vec<(PathBuf, Vec<Track>)> {
+    let tracks: Vec<_> = tracks
+        .into_iter()
+        .map(|track| {
+            let part = |key| fold(track.tags.first(key).unwrap_or_default());
+            let name: Name = (part(Key::Album), part(Key::AlbumArtist));
+            let id = album_id(&track);
+            (album_folder(&track.path), name, id, track)
+        })
+        .collect();
+
+    // A track that lost its ID shouldn't leave its album. It joins the one with
+    // the same name, unless that could be more than one.
+    let mut ids_by_name: BTreeMap<(PathBuf, Name), BTreeSet<String>> = BTreeMap::new();
+    for (folder, name, id, _) in &tracks {
+        if let Some(id) = id {
+            let key = (folder.clone(), name.clone());
+            ids_by_name.entry(key).or_default().insert(id.clone());
+        }
+    }
+
+    let mut groups: BTreeMap<(PathBuf, Identity), Vec<Track>> = BTreeMap::new();
+    for (folder, name, id, track) in tracks {
+        let key = (folder, name);
+        let id = id.or_else(|| {
+            let ids = ids_by_name.get(&key)?;
+            (ids.len() == 1).then(|| ids.first().cloned())?
+        });
+        let (folder, name) = key;
+        let identity = id.map_or(Identity::Name(name), Identity::MusicBrainz);
+        groups.entry((folder, identity)).or_default().push(track);
+    }
+    groups
+        .into_iter()
+        .map(|((folder, _), tracks)| (folder, tracks))
+        .collect()
+}
+
+fn album_id(track: &Track) -> Option<String> {
+    let id = track.tags.first(Key::AlbumId)?;
+    Some(id.to_ascii_lowercase())
+}
+
+/// The folder a track's album is in, looking past folders like `Disc 2`.
+fn album_folder(track: &Path) -> PathBuf {
+    let folder = track.parent().unwrap_or(Path::new(""));
+    let is_disc = folder
+        .file_name()
+        .is_some_and(|name| is_disc_folder(&name.to_string_lossy()));
+    match folder.parent() {
+        Some(parent) if is_disc => parent.to_owned(),
+        _ => folder.to_owned(),
+    }
+}
+
+/// Fills in what the tracks say about their album.
+fn describe(folder: PathBuf, tracks: &[Track]) -> Album {
+    let first = |key| tracks.iter().find_map(|track| track.tags.first(key));
+    let shared_artist = || {
+        let artist = tracks.first()?.tags.first(Key::Artist)?;
+        tracks
+            .iter()
+            .all(|track| track.tags.first(Key::Artist) == Some(artist))
+            .then_some(artist)
+    };
+    let year = |key| first(key)?.get(..4)?.parse().ok();
+
+    Album {
+        title: first(Key::Album).map(str::to_owned),
+        artist: first(Key::AlbumArtist)
+            .or_else(shared_artist)
+            .map(str::to_owned),
+        year: year(Key::OriginalDate).or_else(|| year(Key::Date)),
+        musicbrainz_id: tracks.iter().find_map(album_id),
+        folder,
+        covers: Vec::new(),
+        problems: Vec::new(),
+        tracks: 0..0,
+    }
+}
+
+/// By artist, then year, then title. The folder settles ties.
+fn album_order(album: &Album, tracks: &[Track]) -> impl Ord + use<> {
+    let sort_name = tracks
+        .iter()
+        .find_map(|track| track.tags.first(Key::AlbumArtistSort))
+        .or(album.artist.as_deref());
+    (
+        MissingLast(sort_name.map(fold)),
+        MissingLast(album.year),
+        MissingLast(album.title.as_deref().map(fold)),
+        album.folder.clone(),
+        album.musicbrainz_id.clone(),
+    )
+}
+
+/// By disc, then number. The path settles ties.
+fn track_order(track: &Track) -> impl Ord + use<> {
+    (
+        // Albums with one disc often don't number it.
+        track.tags.number(Key::DiscNumber).unwrap_or(1),
+        MissingLast(track.tags.number(Key::TrackNumber)),
+        track.path.clone(),
+    )
+}
+
+/// Sorts `None` after everything else, where `Option` would sort it first.
+#[derive(PartialEq, Eq)]
+struct MissingLast<T>(Option<T>);
+
+impl<T: Ord> Ord for MissingLast<T> {
+    fn cmp(&self, other: &Self) -> Ordering {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => a.cmp(b),
+            (a, b) => a.is_none().cmp(&b.is_none()),
+        }
+    }
+}
+
+impl<T: Ord> PartialOrd for MissingLast<T> {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+fn search_text(track: &Track) -> String {
+    let mut text = String::new();
+    for key in [Key::Title, Key::Artist, Key::Album, Key::AlbumArtist] {
+        for value in track.tags.all(key) {
+            text.push_str(&fold(value));
+            text.push('\n');
+        }
+    }
+    text
+}
+
+/// Finds the files that belong to a track or an album.
+struct Nearby {
+    /// By folder.
+    covers: HashMap<PathBuf, Vec<PathBuf>>,
+    /// By path without extension.
+    lyrics: HashMap<PathBuf, Vec<PathBuf>>,
+}
+
+impl Nearby {
+    fn new(mut files: Vec<PathBuf>) -> Self {
+        files.sort();
+        let mut nearby = Self {
+            covers: HashMap::new(),
+            lyrics: HashMap::new(),
+        };
+        for file in files {
+            if is_cover(&file) {
+                let folder = file.parent().unwrap_or(Path::new("")).to_owned();
+                nearby.covers.entry(folder).or_default().push(file);
+            } else if matches!(FileKind::of(&file), FileKind::SyncedLyrics | FileKind::Text) {
+                let name = file.with_extension("");
+                nearby.lyrics.entry(name).or_default().push(file);
+            }
+        }
+        nearby
+    }
+
+    /// Covers beside the tracks, or in the folder around the discs.
+    fn covers(&self, album: &Path, tracks: &[Track]) -> Vec<PathBuf> {
+        let folders: BTreeSet<&Path> = tracks
+            .iter()
+            .filter_map(|track| track.path.parent())
+            .chain([album])
+            .collect();
+        folders
+            .into_iter()
+            .filter_map(|folder| self.covers.get(folder))
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    /// All lyrics files for a track. There can be both an `.lrc` and a `.txt`.
+    fn lyrics(&self, track: &Path) -> Vec<PathBuf> {
+        self.lyrics
+            .get(&track.with_extension(""))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
