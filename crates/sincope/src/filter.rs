@@ -135,6 +135,12 @@ impl WindowedSinc {
             whole + 1
         }
     }
+
+    /// The number of input samples needed for each output sample.
+    #[must_use]
+    pub const fn taps(&self) -> usize {
+        2 * self.reach()
+    }
 }
 
 #[cfg(test)]

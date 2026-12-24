@@ -15,8 +15,8 @@ Each layer only uses the ones above it.
 | `math` | Sine and Bessel functions that run at compile time | done |
 | `window` | How a filter fades out | done |
 | `filter` | From "keep up to 20 kHz" to a curve | done |
-| `table` | The curve as rows of `f32`, one row per position between input samples | next |
-| `stage` | Samples flowing through one filter: any ratio, or halving the rate | |
+| `table` | The curve as rows of `f32`, one row per position between input samples | done |
+| `stage` | Samples flowing through one filter: any ratio, or halving the rate | any ratio works, the fast loops are next |
 | `converter` | One or more stages in a row, from one sample rate to another | |
 
 ## Customizing it

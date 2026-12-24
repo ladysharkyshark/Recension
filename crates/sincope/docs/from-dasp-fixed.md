@@ -30,8 +30,54 @@ This was the biggest cause of the lost treble: a 20 kHz tone came out 2.9 dB too
 
 **No standard library.** Sine and Bessel functions are written out as `const fn`.
 
+## The table
+
+### The same
+
+| Idea | Original | sincope |
+|---|---|---|
+| Work out the weights in advance | `bank` | `Table` |
+| One row per position between two samples | `num_phases` | `ROWS` |
+| Row length as a const generic | `WINDOW_SIZE` | `TAPS` |
+
+### Different
+
+**160 exact rows instead of 1024 rounded ones.** The original picked the nearest of 1024 positions, which is never quite right for 44.1 to 48 kHz. That rounding was the biggest source of noise at most frequencies. The ratio only ever needs 160, so now every position is exact. The table shrinks from 1 MB to 59 KB, which also fits in the CPU's cache.
+
+**Every row adds up to 1.** The original's rows were slightly off, each by a different amount.
+
+**It holds `f32` and is built while compiling.** The original built a `Vec<f64>` every time one was created.
+
+## Converting
+
+### The same
+
+| Idea | Original | sincope |
+|---|---|---|
+| Multiply a stretch of input with a row, and add it up | `simd_dot_product` | `dot` |
+| Silence before the start and after the end | | the same |
+
+### Different
+
+**Chunks join up.** The original kept its position between calls to `process`, but not the samples, so every chunk started with silence next to it. A stage remembers them. A test cuts the same input up at random 200 times and expects the same output.
+
+**The position is two whole numbers** instead of an `f64` that is added to for every sample, so it can't drift.
+
+**No SIMD code.** The original used `std::simd`. `dot` is a plain loop, and `algebraic_add` allows LLVM to vectorize it.
+
+**One channel at a time.** The original took all channels together and returned them interleaved. A stage handles one, which keeps it simple. Interleaving belongs in a layer above.
+
+### The result
+
+44.1 to 48 kHz, using tones up to 20 kHz:
+
+| | Original | sincope |
+|---|---|---|
+| Largest change in level | -2.9 dB | under 0.0001 dB |
+| Unwanted signal at 1 kHz | -88 dB | -141 dB |
+| Unwanted signal at 20 kHz | -48 dB | -128 dB |
+
 ## Still to come
 
-- The table of filter rows: 160 exact positions instead of 1024 rounded ones
-- Remembering samples between chunks
-- The fast loops
+- The fast loops. This version is simple on purpose, and slower than soxr
+- Choosing a conversion by type, such as `Resampler<Cd48k, Fast>`

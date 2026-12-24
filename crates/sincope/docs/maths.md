@@ -1,6 +1,6 @@
 # How sincope works
 
-This guide grows with the crate. For now it covers how a filter is designed. Running one comes next.
+This guide grows with the crate. Sections 1 to 6 cover how a filter is designed, and 7 to 9 how it is used.
 
 ## 1. Samples describe a smooth curve
 
@@ -104,3 +104,43 @@ I_0(\sqrt{y}) = \sum_{k=0}^{\infty} \frac{(y/4)^k}{(k!)^2}
 ```
 
 In the code: [`math.rs`](../src/math.rs).
+
+## 7. The table: only the heights we need
+
+![The filter curve with three sets of dots on it](figures/rows.svg)
+
+The curve is smooth, but input samples are exactly one step apart. For any one output, only a handful of points on the curve matter. Shift the output a little, and they slide along to a different handful.
+
+How many different shifts are there? Written in lowest terms, 48000 / 44100 is 160 / 147. Every 147 input samples become 160 output samples, and then everything repeats. So there are 160 different shifts, and the table has one row for each. No position is ever rounded.
+
+Splitting a filter into rows like this is called a polyphase filter.
+
+Each row is then divided by its own sum. The weights should add up to 1, so that a constant input stays constant, but rounding and the window leave them slightly off.
+
+In the code: [`table.rs`](../src/table.rs).
+
+Read more: [Polyphase decomposition](https://ccrma.stanford.edu/~jos/sasp/Polyphase_Decomposition.html), by Julius O. Smith.
+
+## 8. Walking through the input
+
+Each output is `147 / 160` of an input sample further along than the one before. The code keeps two whole numbers, the input sample and the row:
+
+```text
+row   += 147
+start += row / 160     (whole samples to move on)
+row    = row % 160     (what is left over)
+```
+
+A fraction like 0.91875 would be rounded slightly on every step, and long files would drift. Whole numbers don't.
+
+In the code: `advance` in [`stage.rs`](../src/stage.rs).
+
+## 9. Joining chunks
+
+![Input samples in two chunks, with the filter covering the end of one and the start of the next](figures/chunks.svg)
+
+Audio usually arrives in chunks. An output near the start of a chunk needs samples from the end of the previous one, so a stage remembers the last few.
+
+An output near the *end* of a chunk needs samples that haven't arrived yet, so it has to wait for the next call. That is why the output lags behind slightly, and why `finish` is needed at the end.
+
+In the code: `compute` and `remember` in [`stage.rs`](../src/stage.rs).

@@ -7,15 +7,19 @@
 //! | `math` | How do we compute sines and Bessel functions at compile time? | done |
 //! | [`window`] | How does the filter fade out? | done |
 //! | [`filter`] | Which frequencies stay, and which go? | done |
-//! | `table` | What are the actual numbers to multiply with? | next |
-//! | `stage` | How do samples flow through one filter? | later |
+//! | [`table`] | What are the actual numbers to multiply with? | done |
+//! | [`stage`] | How do samples flow through one filter? | simple version done |
 //! | `converter` | How do I get from 44.1 kHz to 48 kHz? | later |
 //!
-//! Everything so far is a `const fn`, so a filter can be designed while your
-//! program compiles and costs nothing when it starts:
+//! Filters and tables are designed by `const fn`s, so it can all happen while
+//! your program compiles and cost nothing when it starts:
 //!
 //! ```
-//! use sincope::filter::{Response, WindowedSinc};
+//! use sincope::{
+//!     filter::{Response, WindowedSinc},
+//!     stage::{Polyphase, Stage},
+//!     table::Table,
+//! };
 //!
 //! const FILTER: WindowedSinc = Response {
 //!     passband: 20_000.0,
@@ -23,10 +27,17 @@
 //!     attenuation: 125.0,
 //! }
 //! .design(44_100.0);
+//! const TAPS: usize = FILTER.taps();
+//! static TABLE: Table<160, TAPS> = Table::new(&FILTER);
 //!
-//! // The filter reaches 46 samples to each side of the one being computed.
-//! const REACH: usize = FILTER.reach();
-//! assert_eq!(REACH, 46);
+//! // 44.1 to 48 kHz: 147 samples become 160.
+//! let mut stage = Polyphase::<160, 147, TAPS>::new(&TABLE);
+//!
+//! let input = [0.0; 44_100];
+//! let mut output = [0.0; 48_000];
+//! let progress = stage.process(&input, &mut output);
+//! let finished = stage.finish(&mut output[progress.written..]);
+//! assert_eq!(progress.written + finished, 48_000);
 //! ```
 //!
 //! For the ideas behind it, start with the
@@ -39,4 +50,6 @@ extern crate std;
 
 pub mod filter;
 mod math;
+pub mod stage;
+pub mod table;
 pub mod window;

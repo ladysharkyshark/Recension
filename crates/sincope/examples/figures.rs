@@ -161,6 +161,15 @@ impl Plot {
         .unwrap();
     }
 
+    fn dot(&mut self, x: f64, y: f64, color: &str) {
+        let (x, y) = (self.px(x), self.py(y));
+        writeln!(
+            self.svg,
+            "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"4.5\" fill=\"{color}\" stroke=\"#ffffff\" stroke-width=\"1.5\"/>"
+        )
+        .unwrap();
+    }
+
     fn marker(&mut self, x: f64, label: &str) {
         let x = self.px(x);
         self.raw_line(
@@ -350,6 +359,92 @@ fn interpolation() -> io::Result<()> {
     plot.save("interpolation.svg")
 }
 
+/// Where three rows of the table sit on the curve.
+fn rows() -> io::Result<()> {
+    let filter = WindowedSinc {
+        bandwidth: 1.0,
+        half_width: 5.0,
+        window: Window::kaiser(60.0),
+    };
+    let mut plot = Plot::new(
+        "One curve, a different row for each position",
+        "The filter curve with three sets of dots on it. Each set is one sample apart, and each is shifted a bit further along.",
+        (-5.0, 5.0),
+        (-0.3, 1.05),
+    );
+    plot.y_axis(&[(0.0, "0"), (0.5, "0.5"), (1.0, "1")]);
+    plot.x_axis(
+        &[
+            (-4.0, "-4"),
+            (-2.0, "-2"),
+            (0.0, "0"),
+            (2.0, "2"),
+            (4.0, "4"),
+        ],
+        "distance from the output (input samples)",
+    );
+    plot.legend(&[
+        (BLUE, "row 0", false),
+        (ORANGE, "row 40", false),
+        (AQUA, "row 80", false),
+    ]);
+    plot.curve(MUTED, false, |t| filter.at(t));
+    for (color, fraction) in [(BLUE, 0.0), (ORANGE, 0.25), (AQUA, 0.5)] {
+        for tap in -4..=5 {
+            let t = f64::from(tap) - fraction;
+            plot.dot(t, filter.at(t), color);
+        }
+    }
+    plot.save("rows.svg")
+}
+
+/// A sketch of how a stage joins two chunks.
+fn chunks() -> io::Result<()> {
+    const CELL: f64 = 36.0;
+    let mut plot = Plot::new(
+        "An output near the start of a chunk",
+        "A row of input samples in two chunks. The filter covers the last three samples of the previous chunk and the first five of the new one.",
+        (0.0, 1.0),
+        (0.0, 1.0),
+    );
+    for i in 0..16_u32 {
+        let x = 52.0 + f64::from(i) * CELL;
+        let (fill, stroke) = match i {
+            0..=2 => ("#f1f1f1", MUTED),
+            3..=5 => ("#fdf1ea", ORANGE),
+            _ => ("#eef5fd", BLUE),
+        };
+        writeln!(
+            plot.svg,
+            "<rect x=\"{x:.1}\" y=\"130\" width=\"{:.1}\" height=\"32\" rx=\"4\" fill=\"{fill}\" stroke=\"{stroke}\"/>",
+            CELL - 4.0
+        )
+        .unwrap();
+    }
+    let at = |cell: f64| 50.0 + cell * CELL;
+    let mut span = |from: f64, to: f64, y: f64, label: &str, below: bool| {
+        let (from, to) = (at(from) + 2.0, at(to) - 2.0);
+        let tick = if below { -6.0 } else { 6.0 };
+        plot.raw_line((from, y), (to, y), INK, "");
+        plot.raw_line((from, y), (from, y + tick), INK, "");
+        plot.raw_line((to, y), (to, y + tick), INK, "");
+        let text = if below { y + 18.0 } else { y - 8.0 };
+        plot.raw_text(f64::midpoint(from, to), text, "middle", INK, "", label);
+    };
+    span(3.0, 11.0, 114.0, "samples for this output", false);
+    span(0.0, 6.0, 176.0, "previous chunk", true);
+    span(6.0, 16.0, 176.0, "new chunk", true);
+    plot.raw_text(
+        at(3.0) + 2.0,
+        232.0,
+        "start",
+        MUTED,
+        "",
+        "The orange samples come from the stage's memory.",
+    );
+    plot.save("chunks.svg")
+}
+
 /// A schematic: the shape of the music is made up.
 fn images() -> io::Result<()> {
     let music = |khz: f64| {
@@ -416,5 +511,7 @@ fn main() -> io::Result<()> {
     response()?;
     interpolation()?;
     images()?;
+    rows()?;
+    chunks()?;
     original_window()
 }
