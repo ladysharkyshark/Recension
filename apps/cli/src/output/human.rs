@@ -6,7 +6,7 @@ use std::path::Path;
 
 use recension_engine::config::Config;
 use recension_engine::core::library::{Album, Library, LibraryTrack, Matches};
-use recension_engine::core::lossy::{Action, Existing, Method, Plan};
+use recension_engine::core::lossy::Plan;
 use recension_engine::core::problem::ProblemKind;
 use recension_engine::core::tags::{Entry, Key};
 use recension_engine::core::text::{count, duration, printable};
@@ -156,26 +156,15 @@ pub fn plan(out: &mut impl Write, plan: &Plan, everything: bool) -> io::Result<(
         writeln!(out, "{}: {}", path(file), printable(&note.to_string()))?;
     }
     for action in &plan.actions {
-        let (verb, file, details) = match action {
-            Action::Move { from, to, .. } => ("move", from, format!(" to {}", path(to))),
-            Action::Make { output, origin, .. } if origin.method == Method::Copy => {
-                ("copy", output, String::new())
-            }
-            Action::Make { output, .. } => ("encode", output, String::new()),
-            Action::Delete(file) => ("delete", file, String::new()),
-            Action::Trash(file, reason) => ("trash", file, format!(" ({reason})")),
-        };
-        let existing = match action {
-            Action::Move { to, existing, .. } if *existing == Existing::Trash => Some(to),
-            Action::Make {
-                output, existing, ..
-            } if *existing == Existing::Trash => Some(output),
-            _ => None,
-        };
-        if let Some(existing) = existing {
+        if let Some(existing) = action.trashes_existing() {
             writeln!(out, "trash   {} (it's in the way)", path(existing))?;
         }
-        if everything || matches!(action, Action::Delete(_) | Action::Trash(..)) {
+        if everything || action.is_removal() {
+            let (verb, file, details) = action.describe();
+            let details = match details.as_str() {
+                "" => String::new(),
+                details => format!(" ({})", printable(details)),
+            };
             writeln!(out, "{verb:<6}  {}{details}", path(file))?;
         }
     }

@@ -30,6 +30,7 @@ impl Setup {
             index: folder.path().join("index.db"),
             covers: folder.path().join("covers"),
             last_page: folder.path().join("last-page"),
+            data: folder.path().join("data"),
             first_page: FirstPage::default(),
             theme: Theme::default(),
             lossy_copy: None,

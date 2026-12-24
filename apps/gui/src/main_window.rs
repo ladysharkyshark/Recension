@@ -11,7 +11,9 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::status_bar::StatusBar;
 use gpui_kit::component::table::{DataTable, TableEvent, TableState};
-use gpui_kit::component::{ActiveTheme, Icon, Sizable, Size, StyledExt, TitleBar, h_flex, v_flex};
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Icon, Sizable, Size, StyledExt, TitleBar, h_flex, v_flex,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::{
     AnyElement, Context, Decorations, Entity, SharedString, Subscription, TestSupportExt, Window,
@@ -30,6 +32,7 @@ use crate::covers::CoverStore;
 use crate::folder::{Chosen, FolderField};
 use crate::info::{self, Selected, Tab};
 use crate::list::List;
+use crate::lossy::Lossy;
 use crate::rows::{Kind, Rows};
 use crate::settings::apply_theme;
 use crate::shelf::Shelf;
@@ -37,7 +40,7 @@ use crate::sidebar::{Page, thousands};
 use crate::{Scan, Search};
 
 /// How often to look at what a scan is doing.
-const POLL: Duration = Duration::from_millis(100);
+pub const POLL: Duration = Duration::from_millis(100);
 
 /// How many warnings to show after a scan.
 const MOST_WARNINGS: usize = 5;
@@ -48,6 +51,8 @@ pub struct MainWindow {
     pub folders: Folders,
     /// Where the music is, for the settings page.
     pub folder: Entity<FolderField>,
+    /// Where the lossy copy is.
+    pub lossy_folder: Entity<FolderField>,
     pub library: Arc<Library>,
     /// How often each problem occurs, in the order of [`ProblemKind::ALL`].
     pub counts: [usize; ProblemKind::ALL.len()],
@@ -71,8 +76,9 @@ pub struct MainWindow {
     is_loading: bool,
     is_first_load: bool,
     pub scan: Option<CurrentScan>,
+    pub lossy: Lossy,
     message: Option<Message>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 pub struct CurrentScan {
@@ -96,7 +102,10 @@ impl MainWindow {
     ) -> Self {
         apply_theme(engine.config().theme, window, cx);
         let library = engine.config().library.to_string_lossy().into_owned();
-        let folder = cx.new(|cx| FolderField::new(library, window, cx));
+        let folder = cx.new(|cx| FolderField::new("folder", library, window, cx));
+        let copy = engine.config().lossy_copy.as_deref();
+        let copy = copy.map_or(String::new(), |copy| copy.to_string_lossy().into_owned());
+        let lossy_folder = cx.new(|cx| FolderField::new("lossy-folder", copy, window, cx));
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         search.update(cx, |search, cx| search.focus(window, cx));
         let covers = cx.new(|_| CoverStore::default());
@@ -116,6 +125,10 @@ impl MainWindow {
                 let (Chosen::Typed(path) | Chosen::Picked(path)) = event;
                 this.change_setting(&Change::Library(path.clone()), window, cx);
             }),
+            cx.subscribe_in(&lossy_folder, window, |this, _, event, window, cx| {
+                let (Chosen::Typed(path) | Chosen::Picked(path)) = event;
+                this.change_setting(&Change::LossyCopy(path.clone()), window, cx);
+            }),
             cx.observe_window_appearance(window, |this, window, cx| {
                 apply_theme(this.engine.config().theme, window, cx);
             }),
@@ -128,6 +141,7 @@ impl MainWindow {
             engine,
             folders,
             folder,
+            lossy_folder,
             library: Arc::default(),
             counts: Default::default(),
             page: Page::default(),
@@ -146,6 +160,7 @@ impl MainWindow {
             is_loading: false,
             is_first_load: true,
             scan: None,
+            lossy: Lossy::default(),
             message: None,
             _subscriptions: subscriptions,
         };
@@ -176,7 +191,7 @@ impl MainWindow {
             Page::Albums => Some(FirstPage::Albums),
             Page::Tracks => Some(FirstPage::Tracks),
             Page::ToFix(_) => Some(FirstPage::ToFix),
-            Page::Settings => None,
+            Page::LossyCopy | Page::Settings => None,
         };
         if let Some(page) = to_remember {
             // If this fails, it only starts with another page next time.
@@ -240,7 +255,7 @@ impl MainWindow {
                 self.fill_table(Kind::Album, found.albums, cx);
             }
             Page::Tracks => self.fill_table(Kind::Track, found.tracks, cx),
-            Page::Settings => {}
+            Page::LossyCopy | Page::Settings => {}
             Page::ToFix(ProblemKind::Unreadable) => {
                 let files = found.unreadable.into_iter();
                 self.queue = files.map(Selected::Unreadable).collect();
@@ -310,7 +325,7 @@ impl MainWindow {
     }
 
     /// Gets the library from the index, without blocking the window.
-    fn load(&mut self, cx: &mut Context<Self>) {
+    pub fn load(&mut self, cx: &mut Context<Self>) {
         self.is_loading = true;
         let engine = self.engine.clone();
         let library = cx.background_spawn(async move { Ok((engine.library()?, engine.covers()?)) });
@@ -349,7 +364,7 @@ impl MainWindow {
     }
 
     pub fn start_scan(&mut self, cx: &mut Context<Self>) {
-        if self.scan.is_some() {
+        if self.scan.is_some() || self.lossy.is_busy() {
             return;
         }
         self.message = None;
@@ -438,6 +453,15 @@ impl MainWindow {
                     .child(format!("Saved in {file}")),
             );
         }
+        if self.page == Page::LossyCopy {
+            let folder = self.engine.config().lossy_copy.as_deref();
+            return bar.children(folder.map(|folder| {
+                div()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(printable(&folder.to_string_lossy()))
+            }));
+        }
         bar.child(
             div().w(px(250.)).flex_shrink(1.).child(
                 Input::new(&self.search)
@@ -453,6 +477,7 @@ impl MainWindow {
                 .outline()
                 .tooltip("Look for new and changed files")
                 .loading(self.scan.is_some())
+                .disabled(self.lossy.is_busy())
                 .on_click(cx.listener(|this, _, _, cx| this.start_scan(cx))),
         )
     }
@@ -544,7 +569,7 @@ impl MainWindow {
             Page::Tracks => (self.table.read(cx).delegate().positions.len(), "track"),
             Page::ToFix(ProblemKind::Unreadable) => (self.queue.len(), "unreadable file"),
             Page::ToFix(_) => (self.queue.len(), "album"),
-            Page::Settings => (self.library.tracks().len(), "track"),
+            Page::LossyCopy | Page::Settings => (self.library.tracks().len(), "track"),
         };
         let plural = if number == 1 { "" } else { "s" };
         let shown: SharedString = format!("{} {thing}{plural}", thousands(number)).into();
@@ -602,7 +627,7 @@ impl MainWindow {
     }
 
     fn render_content(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let is_empty = self.page != Page::Settings
+        let is_empty = !matches!(self.page, Page::LossyCopy | Page::Settings)
             && self.library.tracks().is_empty()
             && self.library.unreadable().is_empty();
         if is_empty {
@@ -631,6 +656,7 @@ impl MainWindow {
                 .into_any_element()
         };
         let list = match self.page {
+            Page::LossyCopy => return self.render_lossy(cx),
             Page::Settings => return self.render_settings(cx),
             Page::ToFix(kind) => return self.render_to_fix(kind, window, cx),
             Page::Artists => self.render_artists(cx),
@@ -736,6 +762,6 @@ impl MainWindow {
     }
 
     pub const fn is_idle(&self) -> bool {
-        self.scan.is_none() && !self.is_loading
+        self.scan.is_none() && !self.lossy.is_busy() && !self.is_loading
     }
 }

@@ -17,6 +17,7 @@ mod covers;
 mod folder;
 mod info;
 mod list;
+mod lossy;
 mod main_window;
 #[cfg(feature = "measure")]
 mod measure;
