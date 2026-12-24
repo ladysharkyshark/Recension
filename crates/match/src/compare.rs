@@ -165,8 +165,8 @@ impl Comparison {
         songs
             + isrcs
             + 2.0 * self.title.unwrap_or(1.0)
-            + self.barcode.points(5.0, 0.0, -2.0)
-            + self.date.points(1.0, 0.5, -0.5)
+            + self.barcode.points(5.0, 0.0, -1.0)
+            + self.date.points(2.0, 1.0, -1.0)
             + self.catalog_number.points(1.0, 0.0, 0.0)
             + self.label.points(0.5, 0.0, 0.0)
             + self.media.points(1.0, 0.5, -1.0)
