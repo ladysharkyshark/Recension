@@ -1,0 +1,192 @@
+# Recension design
+
+## Goal
+
+One tool that imports, normalizes, indexes and maintains a music library, and
+keeps a lossy copy small enough for a phone. It replaces `morg`, `tb sync-music`
+and `fixup-flac-album`, and later Picard.
+
+The app is Recension. The resampler crate is sincope. Both names may change.
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Codebase | New workspace, one GitHub repo with sincope in it. Reuse pieces of `morg`; do not grow it |
+| Compiler | Latest stable. Nightly is allowed where it helps optimization |
+| Frontends | GUI and CLI from the start, both over `engine` |
+| GUI toolkit | GPUI with `gpui-component`, through the `gpui-kit` crate. Iced is the fallback |
+| CLI | Interactive session like fdisk, plus plain commands for scripts |
+| Library format | FLAC, 16-bit, 44.1kHz (standard) or 48kHz (accepted). ALAC and WAV become FLAC |
+| Sample rates | Divide evenly: see the table below |
+| Resampling | Always sincope, including the 44.1 to 48kHz step before Opus encoding |
+| Lossy sources | MP3, AAC, Opus etc. are copied unchanged, never re-encoded |
+| Existing hi-res files | Normalized too |
+| Lossy copy | Opus audio, AVIF folder covers, everything else copied |
+| Outdated lossy file | Re-encode and replace the whole file |
+| Outside tag changes | Added fields kept. Changed or deleted: show and offer to restore |
+| Duplicates on import | Ask |
+| Originals after import | Left in place. A setting trashes them instead |
+| Lyrics conflict | Look for an online version, then ask |
+| Undo | Within a session only, not saved |
+| Config | One TOML file, edited through either frontend |
+| Phone transfer | Out of scope; stays a manual rsync |
+
+### Sample rates
+
+| Source | Becomes | Ratio |
+|---|---|---|
+| 44.1, 48 | unchanged | |
+| 88.2, 176.4, 352.8 | 44.1 | 1/2, 1/4, 1/8 |
+| 96, 192, 384 | 48 | 1/2, 1/4, 1/8 |
+| anything else | unchanged, and reported | |
+
+Bit depth is separate: a 24-bit file at 44.1 or 48kHz becomes 16-bit without resampling.
+
+## Workspace
+
+    crates/
+      core       types, tag mapping, naming, planning rules. No I/O
+      tags       read and write tags
+      codec      FLAC, Opus, AVIF, format normalization
+      lyrics     lrcmux client, sidecar and embedded lyrics
+      index      SQLite database
+      engine     plans and runs operations, emits progress events
+      testkit    fakes and fixture generators
+      sincope    resampler, published to crates.io; knows nothing about the app
+    apps/
+      cli
+      gui
+
+Later: `match` (release scoring) and `musicbrainz` (client and cache).
+
+## The index
+
+SQLite, stored on the SSD, outside the library. For each file it holds path, size,
+modified time, change time, audio hash and tags.
+
+It starts as a record of what is on disk, so deleting it only costs a rescan. When
+the app first writes tags, it also stores the values each file is *supposed* to
+have. From then on it is not a disposable cache: back it up before each schema
+migration, and allow rebuilding it by accepting the tags on disk as the new baseline.
+
+Change detection: re-read a file if its size, modified time or change time (ctime)
+differs from the index in either direction. Programs can set the modified time back,
+but not the change time. A rename or chmod also moves it, which costs one extra read.
+
+FLAC audio hash: the MD5 in STREAMINFO, which is free to read. It is a claim until
+the audio is decoded and checked.
+
+## Reading tags
+
+FLAC metadata is read by our own small reader. lofty 0.26.0 silently drops comments
+that are not valid `KEY=value` UTF-8, and keeps only the last of two comment blocks,
+so it cannot tell us what a rewrite would lose. lofty reads every other format.
+
+## Import
+
+The SSD does the work and the HDD gets one sequential write:
+
+1. Work folder on the **source's** filesystem. Reflink the files in; fall back to copying.
+2. Verify the FLAC MD5 of each source file, so damaged downloads stop here.
+3. Strip ID3 from FLAC. Keep any data that exists only in the ID3 tag.
+4. Normalize format, sample rate and bit depth. Skip files that already match.
+5. Fetch and reconcile lyrics. Write the cover if missing.
+6. Plan names. Refuse if two tracks map to one path, compared case-insensitively.
+7. Copy to a hidden folder on the **library's** filesystem, sync, and read back the hashes.
+8. Rename into place. Refuse to overwrite. If a rename crosses filesystems or
+   datasets, that is an error in choosing the hidden folder, not a reason to copy over.
+9. Update the index. Trash the source if enabled.
+
+Each finished step is recorded, so an interrupted import resumes.
+
+Edits to library files: clone the file, change the clone, rename over the original.
+On ZFS, cloning needs block cloning enabled; check
+`/sys/module/zfs/parameters/zfs_bclone_enabled`. Always fall back to a copy.
+
+## Lossy copy
+
+A file is current if its recorded audio hash, tag hash and encoder settings match
+the source and the output on disk is unchanged since we wrote it.
+
+- Encode to a temporary name in the destination, then rename.
+- Encode in parallel, but read from the HDD with one reader feeding the encoders.
+- Record each file as it finishes; interrupting loses only files in progress.
+- Adopt output from `tb` if the Ogg stream is complete and the duration and tags match.
+- Rename instead of re-encoding when a source only moved.
+- Refuse to run if the source is missing or empty.
+- Ask before deleting an unusually large share of the destination.
+
+## Normalizing the existing library
+
+This rewrites files permanently. Run it as a resumable batch with a plan first,
+in chunks, because originals go to the trash and take space until it is emptied.
+CD rips are already 44.1kHz and 16-bit, so they are left alone and stay checkable
+against AccurateRip.
+
+## Encoders and wrappers
+
+| Job | Library | Candidate crate |
+|---|---|---|
+| FLAC, both encoding and decoding | libFLAC | `flac-bound` or `libflac-sys` |
+| Opus | libopusenc | `opusenc` |
+| AVIF | libavif | `libavif` |
+| ALAC decoding | | `symphonia` |
+| Reflinks | | `reflink-copy` |
+| Resampling | | `sincope`, in this workspace |
+| Trash | freedesktop spec | `trash` is unmaintained (5.4.2 is final); wrap or replace it |
+
+After each FLAC encode, decode it and compare with the samples given to the encoder.
+
+The rest of the app uses FLAC through one small interface, so that another library
+can replace libFLAC later. Reading tags is separate and doesn't use libFLAC.
+
+## Specs
+
+- FLAC: RFC 9639
+- Opus: RFC 6716. Opus in Ogg: RFC 7845. Ogg: RFC 3533
+- Vorbis comments, with Picard's tag mapping. `MUSICBRAINZ_TRACKID` is the
+  *recording* ID; `MUSICBRAINZ_RELEASETRACKID` is the track ID
+- XDG Base Directory and freedesktop Trash
+- LRC has no formal standard: write down the dialect we accept
+
+## Code to reuse
+
+- `morg`: `template.rs` and its tests; the `lrcmux` crate
+- `music_organizer`: the plan-then-perform sync structure and `MockFs`
+- `tb`: encoder settings and file-type rules only
+- Helicon (MPL-2.0): track assignment, when matching starts
+
+## Bugs to turn into tests
+
+Reproduced in `tb sync-music`:
+
+1. An empty source deletes the whole destination
+2. A truncated file in the destination is skipped as up to date
+3. A same-size edit to a copied file is never synced
+4. A source replaced by a file with an older modified time is never synced
+
+Read in the code, not reproduced:
+
+5. `morg`: two tracks rendering to one path overwrite each other
+6. `morg`: `.lrc` and `.txt` with the same stem, only one is seen
+7. `morg`: `TrackArtist`, `ReleaseDate`, `ReleaseYear`, `ParentalAdvisory` never set
+8. `tb`: `song.flac` and `song.opus` in one folder map to the same output
+9. `music_organizer`: dither is added even when the format does not change
+
+## Testing
+
+- `core` is pure: unit and property tests, no disk
+- Clock, network, trash, encoders and filesystem are traits with fakes
+- Fixtures are generated tiny files; no music in the repo
+- Crash tests: stop after every action, restart, check that nothing is lost
+- Real-filesystem tests on btrfs and ZFS for clone and rename behaviour
+
+## Order
+
+1. sincope, planned separately
+2. `core`, `tags`, `index`, and a read-only library view in both frontends. Does not wait for sincope
+3. Lossy copy
+4. Import and normalization
+5. Editing
+6. Matching

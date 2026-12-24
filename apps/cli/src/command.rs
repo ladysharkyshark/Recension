@@ -1,0 +1,114 @@
+//! What can be asked for.
+
+use std::str::FromStr;
+
+use clap::builder::{PossibleValuesParser, TypedValueParser};
+use clap::{Args, Subcommand};
+use recension_engine::core::problem::ProblemKind;
+
+/// The commands that work both in the shell and at the prompt.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Look for new and changed files
+    #[command(visible_alias = "s")]
+    Scan {
+        /// Read every file again, even if it looks unchanged
+        #[arg(long)]
+        full: bool,
+    },
+    /// List albums
+    #[command(visible_alias = "a")]
+    Albums(Listing),
+    /// List tracks
+    #[command(visible_alias = "t")]
+    Tracks(Listing),
+    /// Show everything about an album or a track
+    #[command(visible_alias = "w")]
+    Show {
+        /// The ID from a list, like a12 or t345. The next scan can change it
+        id: Id,
+    },
+    /// Count what's missing or wrong
+    #[command(visible_alias = "p")]
+    Problems {
+        /// Print JSON for scripts
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// What to list, and how.
+#[derive(Args, Debug)]
+pub struct Listing {
+    /// Words to search for in titles, artists and albums
+    query: Vec<String>,
+    /// Only list what has this kind of problem
+    #[arg(long, short, value_name = "KIND", value_parser = problem_kind())]
+    pub problem: Option<ProblemKind>,
+    /// Print JSON for scripts
+    #[arg(long)]
+    pub json: bool,
+}
+
+impl Listing {
+    pub fn text(&self) -> String {
+        self.query.join(" ")
+    }
+}
+
+fn problem_kind() -> impl TypedValueParser<Value = ProblemKind> {
+    PossibleValuesParser::new(ProblemKind::ALL.map(ProblemKind::name)).map(|name| {
+        ProblemKind::ALL
+            .into_iter()
+            .find(|kind| kind.name() == name)
+            .expect("the parser only allows these")
+    })
+}
+
+/// A position in the library's lists. People see it starting from 1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Id {
+    Album(usize),
+    Track(usize),
+}
+
+impl FromStr for Id {
+    type Err = &'static str;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let error = "an ID looks like a12 or t345";
+        let (kind, number) = text.split_at_checked(1).ok_or(error)?;
+        let number: usize = number.parse().map_err(|_| error)?;
+        let position = number.checked_sub(1).ok_or(error)?;
+        match kind {
+            "a" => Ok(Self::Album(position)),
+            "t" => Ok(Self::Track(position)),
+            _ => Err(error),
+        }
+    }
+}
+
+impl std::fmt::Display for Id {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let text = match self {
+            Self::Album(position) => format!("a{}", position + 1),
+            Self::Track(position) => format!("t{}", position + 1),
+        };
+        f.pad(&text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_start_at_one() {
+        assert_eq!("a1".parse(), Ok(Id::Album(0)));
+        assert_eq!("t345".parse(), Ok(Id::Track(344)));
+        assert_eq!(Id::Track(344).to_string(), "t345");
+        for wrong in ["", "a", "a0", "12", "x1", "a-1", "é1"] {
+            assert!(wrong.parse::<Id>().is_err(), "{wrong}");
+        }
+    }
+}

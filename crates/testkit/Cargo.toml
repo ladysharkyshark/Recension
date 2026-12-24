@@ -1,0 +1,10 @@
+[package]
+name = "recension-testkit"
+version = "0.0.0"
+edition = "2024"
+description = "Fakes and generated files for Recension's tests"
+repository = "https://github.com/ladysharkyshark/Recension"
+publish = false
+
+[lints]
+workspace = true
