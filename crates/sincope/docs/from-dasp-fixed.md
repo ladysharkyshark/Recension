@@ -54,7 +54,7 @@ This was the biggest cause of the lost treble: a 20 kHz tone came out 2.9 dB too
 
 | Idea | Original | sincope |
 |---|---|---|
-| Multiply a stretch of input with a row, and add it up | `simd_dot_product` | `dot` |
+| Multiply a stretch of input with a row, and add it up | `simd_dot_product` | `dot`, and `block` for eight at once |
 | Silence before the start and after the end | | the same |
 
 ### Different
@@ -63,7 +63,13 @@ This was the biggest cause of the lost treble: a 20 kHz tone came out 2.9 dB too
 
 **The position is two whole numbers** instead of an `f64` that is added to for every sample, so it can't drift.
 
-**No SIMD code.** The original used `std::simd`. `dot` is a plain loop, and `algebraic_add` allows LLVM to vectorize it.
+**No SIMD code.** The original used `std::simd`. These are plain loops, and `algebraic_add` allows LLVM to vectorize them. In measurements, they were faster than the same thing written with `std::simd`.
+
+**Eight outputs at once.** The original computed one output at a time and vectorized within it, adding up the lanes at the end. `block` computes eight outputs that share a row, so there is nothing to add up and each weight is loaded once.
+
+**Halving has its own loop.** It skips the weights that are zero.
+
+**It finds out what the CPU can do.** The original was compiled for one kind of CPU. sincope uses AVX2 if it is there.
 
 **One channel at a time.** The original took all channels together and returned them interleaved. A stage handles one, which keeps it simple. Interleaving belongs in a layer above.
 
@@ -77,7 +83,13 @@ This was the biggest cause of the lost treble: a 20 kHz tone came out 2.9 dB too
 | Unwanted signal at 1 kHz | -88 dB | -141 dB |
 | Unwanted signal at 20 kHz | -48 dB | -128 dB |
 
+Time to convert one minute of mono audio, on one core of a cloud server (Xeon). Your CPU will give different numbers, but the order should be similar:
+
+| | sincope | sincope without AVX2 | soxr (HQ) |
+|---|---|---|---|
+| 44.1 to 48 kHz | 13 ms | 19 ms | 23 ms |
+| 96 to 48 kHz | 6 ms | 10 ms | 15 ms |
+
 ## Still to come
 
-- The fast loops. This version is simple on purpose, and slower than soxr
 - Choosing a conversion by type, such as `Resampler<Cd48k, Fast>`

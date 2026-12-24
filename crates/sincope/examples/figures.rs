@@ -505,6 +505,48 @@ fn original_window() -> io::Result<()> {
     plot.save("original-window.svg")
 }
 
+/// The filter that halves the rate, where every second weight is zero.
+fn half_band() -> io::Result<()> {
+    let filter = WindowedSinc {
+        bandwidth: 0.5,
+        half_width: 10.0,
+        window: Window::kaiser(60.0),
+    };
+    let mut plot = Plot::new(
+        "Halving the rate: every second weight is zero",
+        "The filter curve with a dot at each input sample. All dots at even distances are zero, except the centre, which is one half. The others come in equal pairs.",
+        (-10.0, 10.0),
+        (-0.15, 0.55),
+    );
+    plot.y_axis(&[(0.0, "0"), (0.25, "0.25"), (0.5, "0.5")]);
+    plot.x_axis(
+        &[
+            (-9.0, "-9"),
+            (-5.0, "-5"),
+            (-1.0, "-1"),
+            (1.0, "1"),
+            (5.0, "5"),
+            (9.0, "9"),
+        ],
+        "distance from the output (input samples)",
+    );
+    plot.legend(&[
+        (BLUE, "pairs", false),
+        (ORANGE, "centre", false),
+        (MUTED, "zero, skipped", false),
+    ]);
+    plot.curve(GRID, false, |t| filter.at(t));
+    for tap in -9..=9 {
+        let t = f64::from(tap);
+        match tap {
+            0 => plot.stem(t, filter.at(t), ORANGE),
+            _ if tap % 2 == 0 => plot.dot(t, 0.0, MUTED),
+            _ => plot.stem(t, filter.at(t), BLUE),
+        }
+    }
+    plot.save("half-band.svg")
+}
+
 fn main() -> io::Result<()> {
     windows()?;
     windowed_sinc()?;
@@ -512,6 +554,7 @@ fn main() -> io::Result<()> {
     interpolation()?;
     images()?;
     rows()?;
+    half_band()?;
     chunks()?;
     original_window()
 }

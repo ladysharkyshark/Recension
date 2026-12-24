@@ -9,8 +9,8 @@
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use sincope::{
     filter::{Response, WindowedSinc},
-    stage::{Polyphase, Stage},
-    table::Table,
+    stage::{Halve, Polyphase, Stage},
+    table::{HalfBand, Table},
 };
 use std::hint::black_box;
 
@@ -26,7 +26,7 @@ const fn filter(rate: f64, stopband: f64) -> WindowedSinc {
 const UP: WindowedSinc = filter(44_100.0, 24_100.0);
 const HALF: WindowedSinc = filter(96_000.0, 28_000.0);
 static UP_TABLE: Table<160, { UP.taps() }> = Table::new(&UP);
-static HALF_TABLE: Table<1, { HALF.taps() }> = Table::new(&HALF);
+static HALF_BAND: HalfBand<{ HALF.pairs() }> = HalfBand::new(&HALF);
 
 /// Repeatable noise (xorshift). The values don't affect the speed, but silence
 /// might.
@@ -62,7 +62,7 @@ fn conversions(criterion: &mut Criterion) {
     let up = Polyphase::<160, 147, _>::new(&UP_TABLE);
     bench(criterion, "44.1 to 48 kHz", 44_100, up);
 
-    let half = Polyphase::<1, 2, _>::new(&HALF_TABLE);
+    let half = Halve::new(&HALF_BAND);
     bench(criterion, "96 to 48 kHz", 96_000, half);
 }
 

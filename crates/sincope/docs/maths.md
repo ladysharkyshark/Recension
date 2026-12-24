@@ -144,3 +144,45 @@ Audio usually arrives in chunks. An output near the start of a chunk needs sampl
 An output near the *end* of a chunk needs samples that haven't arrived yet, so it has to wait for the next call. That is why the output lags behind slightly, and why `finish` is needed at the end.
 
 In the code: `compute` and `remember` in [`stage.rs`](../src/stage.rs).
+
+## 10. Halving the rate
+
+![Filter weights where every second one is zero](figures/half-band.svg)
+
+From 96 to 48 kHz, the ratio is 1 / 2, so there is only one row. Something else helps here. If the cutoff is exactly a quarter of the input's sample rate, the curve crosses zero at every second sample. Those samples can be skipped.
+
+The other weights are the same on both sides. Two samples with the same weight can be added first and multiplied once:
+
+```text
+a * w + b * w = (a + b) * w
+```
+
+That leaves 27 multiplications per output instead of 102.
+
+For this to work, the passband and stopband have to be equally far from the cutoff. Keeping everything up to 20 kHz means removing everything from 28 kHz. Whatever is between 24 and 28 kHz folds down to between 20 and 24 kHz, above what the filter promises to keep clean.
+
+In the code: `HalfBand` in [`table.rs`](../src/table.rs) and `Halve` in [`stage.rs`](../src/stage.rs).
+
+Read more: [Half-band filter](https://en.wikipedia.org/wiki/Half-band_filter), on Wikipedia.
+
+## 11. Many at a time
+
+A CPU can multiply 4 or 8 pairs of `f32` with one instruction. The loops are arranged so that LLVM can use that.
+
+**Any ratio.** After 160 outputs, the rows start over, exactly 147 input samples further. So output 0, 160, 320 and so on all use row 0. The loop computes eight of those together, and loads each weight once instead of eight times:
+
+```text
+output    0 = row 0 · input[   0..]
+output  160 = row 0 · input[ 147..]
+output  320 = row 0 · input[ 294..]
+...
+output 1120 = row 0 · input[1029..]
+```
+
+**Halving.** All outputs use the same weights, so 64 neighbours are computed together. The input is first split into even and odd samples, because neighbours in memory are the quickest to load.
+
+Both reorder additions. Floating-point results depend on the order, in the last bits, so compilers normally leave it alone. [`algebraic_add`](https://doc.rust-lang.org/std/primitive.f32.html#algebraic-operators) gives permission.
+
+**Newer CPUs.** A program for any x86-64 CPU can only use instructions from 2003, with 4 numbers at a time. AVX2 has 8. The loops are compiled for both, and the crate picks one when it runs.
+
+In the code: [`kernel.rs`](../src/kernel.rs).

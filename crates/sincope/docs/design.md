@@ -16,7 +16,8 @@ Each layer only uses the ones above it.
 | `window` | How a filter fades out | done |
 | `filter` | From "keep up to 20 kHz" to a curve | done |
 | `table` | The curve as rows of `f32`, one row per position between input samples | done |
-| `stage` | Samples flowing through one filter: any ratio, or halving the rate | any ratio works, the fast loops are next |
+| `kernel` | The inner loops, private | done |
+| `stage` | Samples flowing through one filter: any ratio, or halving the rate | done |
 | `converter` | One or more stages in a row, from one sample rate to another | |
 
 ## Customizing it
@@ -34,7 +35,7 @@ let mut resampler = Resampler::<Cd48k, Fast>::new();
 ## Decisions
 
 - **`f32` only** to start with.
-- **Safe loops that LLVM vectorizes.** Hand-written SIMD only once those stop improving.
+- **Safe loops that LLVM vectorizes.** Hand-written SIMD only once those stop improving. The only `unsafe` is the call to the AVX2 version, after checking that the CPU has it.
 - **Stable Rust.** Nightly features are fine where they help, but nothing measured so far needs one.
 - **Algebraic float operations** in the inner loops (`f32::algebraic_add`). They let LLVM reorder sums, which is where most of the speed comes from. In exchange, results may differ in the last bits between CPUs or chunk sizes.
 - **Two presets.** *Fast* is clean up to 20 kHz. *Full* is clean across the whole band and needs about twice the work for 44.1 to 48 kHz.

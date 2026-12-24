@@ -1,0 +1,151 @@
+//! The inner loops, where nearly all the time goes.
+//!
+//! They are plain loops over arrays, written so that LLVM can turn them into
+//! SIMD instructions. Two things make that possible:
+//!
+//! - **Algebraic operations.** Adding floats in a different order gives a
+//!   slightly different result, so normally the compiler isn't allowed to. With
+//!   [`f32::algebraic_add`] it is, and it can add many at once.
+//! - **Several outputs at a time.** Neighbouring calculations share work, such
+//!   as loading the same weights.
+//!
+//! # Newer CPUs
+//!
+//! A program built for any x86-64 CPU can't use AVX2, which handles twice as
+//! many samples per instruction and has been around since 2013. So the same
+//! loops are compiled a second time with AVX2 switched on, and [`for_this_cpu`]
+//! picks one while running.
+
+// The only `unsafe` in the crate is in `for_this_cpu`.
+#![allow(unsafe_code)]
+
+use crate::table::{HalfBand, Table};
+
+/// Outputs that are computed together by [`block`].
+pub(crate) const LANES: usize = 8;
+
+/// Outputs that are computed together by [`halve`].
+///
+/// LLVM is picky about this number. In measurements, 32 was several times
+/// slower than 64.
+pub(crate) const HALVE_LANES: usize = 64;
+
+/// Defines a function that runs `$generic`, compiled for AVX2 if the CPU has it.
+macro_rules! for_this_cpu {
+    (
+        $(#[$meta:meta])*
+        fn $name:ident<$(const $param:ident),*>($($arg:ident: $type:ty),* $(,)?) = $generic:ident;
+    ) => {
+        $(#[$meta])*
+        #[inline]
+        pub(crate) fn $name<$(const $param: usize),*>($($arg: $type),*) {
+            #[cfg(all(feature = "std", target_arch = "x86_64", not(target_feature = "avx2")))]
+            {
+                #[target_feature(enable = "avx2,fma")]
+                fn avx2<$(const $param: usize),*>($($arg: $type),*) {
+                    $generic::<$($param),*>($($arg),*);
+                }
+
+                if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
+                    // SAFETY: the CPU has the features this was compiled for.
+                    return unsafe { avx2::<$($param),*>($($arg),*) };
+                }
+            }
+
+            $generic::<$($param),*>($($arg),*);
+        }
+    };
+}
+
+/// Multiply each sample with its weight and add everything up.
+#[inline(always)]
+pub(crate) fn dot<const TAPS: usize>(samples: &[f32; TAPS], weights: &[f32; TAPS]) -> f32 {
+    let mut sum = 0.0_f32;
+    for i in 0..TAPS {
+        sum = sum.algebraic_add(samples[i].algebraic_mul(weights[i]));
+    }
+    sum
+}
+
+for_this_cpu! {
+    /// Compute `LANES * UP` outputs, starting at `row`.
+    ///
+    /// Outputs that are `UP` apart use the same row, with samples that are
+    /// exactly `DOWN` apart. Computing them together means loading each weight
+    /// once instead of eight times.
+    ///
+    /// `input` starts with the first sample of the first output, and has to
+    /// contain all samples of the last one.
+    fn block<const UP, const DOWN, const TAPS>(
+        table: &Table<UP, TAPS>,
+        row: usize,
+        input: &[f32],
+        output: &mut [f32],
+    ) = block_generic;
+}
+
+#[inline(always)]
+fn block_generic<const UP: usize, const DOWN: usize, const TAPS: usize>(
+    table: &Table<UP, TAPS>,
+    mut row: usize,
+    input: &[f32],
+    output: &mut [f32],
+) {
+    let output = &mut output[..LANES * UP];
+    let mut start = 0;
+    for i in 0..UP {
+        let weights = table.row(row);
+        let samples: [&[f32]; LANES] =
+            core::array::from_fn(|lane| &input[start + lane * DOWN..][..TAPS]);
+
+        let mut sums = [0.0_f32; LANES];
+        for tap in 0..TAPS {
+            for lane in 0..LANES {
+                sums[lane] =
+                    sums[lane].algebraic_add(samples[lane][tap].algebraic_mul(weights[tap]));
+            }
+        }
+        for lane in 0..LANES {
+            output[i + lane * UP] = sums[lane];
+        }
+
+        row += DOWN;
+        start += row / UP;
+        row %= UP;
+    }
+}
+
+for_this_cpu! {
+    /// Compute [`HALVE_LANES`] neighbouring outputs of a half-band filter.
+    ///
+    /// `even` has the sample at each output. `odd` has the samples in between,
+    /// starting `PAIRS` before the first output.
+    fn halve<const PAIRS>(
+        filter: &HalfBand<PAIRS>,
+        even: &[f32; HALVE_LANES],
+        odd: &[f32],
+        output: &mut [f32; HALVE_LANES],
+    ) = halve_generic;
+}
+
+#[inline(always)]
+fn halve_generic<const PAIRS: usize>(
+    filter: &HalfBand<PAIRS>,
+    even: &[f32; HALVE_LANES],
+    odd: &[f32],
+    output: &mut [f32; HALVE_LANES],
+) {
+    let odd = &odd[..2 * PAIRS + HALVE_LANES - 1];
+    let mut sums = even.map(|sample| filter.centre * sample);
+    for (pair, &weight) in filter.weights.iter().enumerate() {
+        // The two samples of a pair are equally far from the output, so they
+        // have the same weight and can be added before multiplying.
+        let after = &odd[PAIRS + pair..][..HALVE_LANES];
+        let before = &odd[PAIRS - 1 - pair..][..HALVE_LANES];
+        for lane in 0..HALVE_LANES {
+            let both = after[lane].algebraic_add(before[lane]);
+            sums[lane] = sums[lane].algebraic_add(weight.algebraic_mul(both));
+        }
+    }
+    *output = sums;
+}

@@ -8,7 +8,8 @@
 //! | [`window`] | How does the filter fade out? | done |
 //! | [`filter`] | Which frequencies stay, and which go? | done |
 //! | [`table`] | What are the actual numbers to multiply with? | done |
-//! | [`stage`] | How do samples flow through one filter? | simple version done |
+//! | `kernel` | How do we multiply and add as fast as possible? | done |
+//! | [`stage`] | How do samples flow through one filter? | done |
 //! | `converter` | How do I get from 44.1 kHz to 48 kHz? | later |
 //!
 //! Filters and tables are designed by `const fn`s, so it can all happen while
@@ -43,12 +44,13 @@
 //! For the ideas behind it, start with the
 //! [maths guide](https://github.com/ladysharkyshark/Recension/blob/master/crates/sincope/docs/maths.md).
 #![no_std]
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)] // Only `kernel` may, to call functions built for newer CPUs.
 
-#[cfg(test)]
+#[cfg(any(test, feature = "std"))]
 extern crate std;
 
 pub mod filter;
+mod kernel;
 mod math;
 pub mod stage;
 pub mod table;

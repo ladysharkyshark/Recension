@@ -105,6 +105,70 @@ impl<const ROWS: usize, const TAPS: usize> Table<ROWS, TAPS> {
     }
 }
 
+/// The weights of a filter that halves the sample rate.
+///
+/// When the cutoff is at exactly a quarter of the input's sample rate, the curve
+/// is zero at every second sample. Those can be skipped. The rest come in pairs
+/// that are equally far from the centre and have the same weight.
+///
+/// <div>
+#[doc = include_str!("../docs/figures/half-band.svg")]
+/// </div>
+///
+/// From 96 to 48 kHz, that leaves 27 multiplications per output instead of 102.
+/// This is known as a [half-band filter](https://en.wikipedia.org/wiki/Half-band_filter).
+#[derive(Clone, Debug, PartialEq)]
+pub struct HalfBand<const PAIRS: usize> {
+    /// Almost exactly one half.
+    pub(crate) centre: f32,
+    /// From the centre out.
+    pub(crate) weights: [f32; PAIRS],
+}
+
+impl<const PAIRS: usize> HalfBand<PAIRS> {
+    /// Work out the weights.
+    ///
+    /// # Panics
+    ///
+    /// If the cutoff isn't at a quarter of the sample rate, or if `PAIRS` is less
+    /// than [`WindowedSinc::pairs`]. In a `const` or `static`, that is a compile
+    /// error.
+    #[must_use]
+    pub const fn new(filter: &WindowedSinc) -> Self {
+        assert!(
+            filter.bandwidth == 0.5,
+            "the passband and stopband must add up to half the sample rate"
+        );
+        assert!(
+            PAIRS >= filter.pairs(),
+            "PAIRS is too short for this filter"
+        );
+
+        let mut exact = [0.0; PAIRS];
+        let mut sum = filter.at(0.0);
+        let mut pair = 0;
+        while pair < PAIRS {
+            exact[pair] = filter.at((2 * pair + 1) as f64);
+            sum += 2.0 * exact[pair];
+            pair += 1;
+        }
+
+        // Make everything add up to 1, by changing all weights by the same factor.
+        // Setting the centre to exactly one half instead would let more through
+        // at the edge of the stopband (1.3 dB more, from 96 to 48 kHz).
+        let mut weights = [0.0; PAIRS];
+        let mut pair = 0;
+        while pair < PAIRS {
+            weights[pair] = (exact[pair] / sum) as f32;
+            pair += 1;
+        }
+        Self {
+            centre: (filter.at(0.0) / sum) as f32,
+            weights,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,5 +223,34 @@ mod tests {
     #[should_panic(expected = "too short")]
     fn rejects_a_table_that_would_cut_the_filter_off() {
         let _ = Table::<1, { TAPS - 2 }>::new(&FILTER);
+    }
+
+    const HALF: WindowedSinc = Response {
+        passband: 20_000.0,
+        stopband: 28_000.0,
+        attenuation: 125.0,
+    }
+    .design(96_000.0);
+
+    /// Skipping every second sample is only allowed because of this.
+    #[test]
+    fn a_half_band_filter_is_zero_at_even_distances() {
+        for distance in (2..=HALF.reach()).step_by(2) {
+            assert!(HALF.at(distance as f64).abs() < 1e-16, "{distance}");
+        }
+    }
+
+    #[test]
+    fn a_half_band_filter_has_the_same_weights_as_a_table() {
+        const PAIRS: usize = HALF.pairs();
+        static FULL: Table<1, { HALF.taps() }> = Table::new(&HALF);
+        static SPLIT: HalfBand<PAIRS> = HalfBand::new(&HALF);
+        let centre = Table::<1, { HALF.taps() }>::BEFORE;
+        assert_eq!(SPLIT.centre, FULL.row(0)[centre]);
+        for (pair, weight) in SPLIT.weights.iter().enumerate() {
+            if let Some(expected) = FULL.row(0).get(centre + 2 * pair + 1) {
+                assert!((weight - expected).abs() < 1e-8, "pair {pair}");
+            }
+        }
     }
 }

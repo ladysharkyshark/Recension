@@ -141,6 +141,13 @@ impl WindowedSinc {
     pub const fn taps(&self) -> usize {
         2 * self.reach()
     }
+
+    /// The number of sample pairs needed to halve the sample rate, for
+    /// [`HalfBand`](crate::table::HalfBand).
+    #[must_use]
+    pub const fn pairs(&self) -> usize {
+        self.reach().div_ceil(2)
+    }
 }
 
 #[cfg(test)]

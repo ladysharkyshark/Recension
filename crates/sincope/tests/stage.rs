@@ -2,8 +2,8 @@
 
 use sincope::{
     filter::{Response, WindowedSinc},
-    stage::{Polyphase, Stage},
-    table::Table,
+    stage::{Halve, Polyphase, Stage},
+    table::{HalfBand, Table},
 };
 use std::f64::consts::PI;
 
@@ -23,6 +23,7 @@ const HALF: WindowedSinc = filter(96_000.0, 28_000.0);
 static UP_TABLE: Table<160, { UP.taps() }> = Table::new(&UP);
 static DOWN_TABLE: Table<147, { DOWN.taps() }> = Table::new(&DOWN);
 static HALF_TABLE: Table<1, { HALF.taps() }> = Table::new(&HALF);
+static HALF_BAND: HalfBand<{ HALF.pairs() }> = HalfBand::new(&HALF);
 
 /// 44.1 to 48 kHz.
 fn up() -> Polyphase<160, 147, { UP.taps() }> {
@@ -35,6 +36,11 @@ fn down() -> Polyphase<147, 160, { DOWN.taps() }> {
 }
 
 /// 96 to 48 kHz.
+fn halve() -> Halve<{ HALF.pairs() }> {
+    Halve::new(&HALF_BAND)
+}
+
+/// The same, the slow way.
 fn half() -> Polyphase<1, 2, { HALF.taps() }> {
     Polyphase::new(&HALF_TABLE)
 }
@@ -101,7 +107,7 @@ fn by_definition(filter: &WindowedSinc, up: usize, down: usize, input: &[f32]) -
 
 #[test]
 fn matches_the_definition() {
-    let input = Random(1).noise(1000);
+    let input = Random(1).noise(5000);
     assert_close(
         &convert(&mut up(), &input),
         &by_definition(&UP, 160, 147, &input),
@@ -110,10 +116,9 @@ fn matches_the_definition() {
         &convert(&mut down(), &input),
         &by_definition(&DOWN, 147, 160, &input),
     );
-    assert_close(
-        &convert(&mut half(), &input),
-        &by_definition(&HALF, 1, 2, &input),
-    );
+    let expected = by_definition(&HALF, 1, 2, &input);
+    assert_close(&convert(&mut half(), &input), &expected);
+    assert_close(&convert(&mut halve(), &input), &expected);
 }
 
 /// The original interpolator lost samples between chunks.
@@ -157,33 +162,38 @@ fn chunks_make_no_difference() {
     check(|| Box::new(up()));
     check(|| Box::new(down()));
     check(|| Box::new(half()));
+    check(|| Box::new(halve()));
 }
 
 #[test]
 fn every_input_length_gives_the_exact_output_length() {
     // One stage for all of them, so this also checks that `finish` resets it.
-    let (mut up, mut down, mut half) = (up(), down(), half());
+    let (mut up, mut down, mut half, mut halve) = (up(), down(), half(), halve());
     for len in 0..500 {
         let input = vec![1.0; len];
         assert_eq!(convert(&mut up, &input).len(), (len * 160).div_ceil(147));
         assert_eq!(convert(&mut down, &input).len(), (len * 147).div_ceil(160));
         assert_eq!(convert(&mut half, &input).len(), len.div_ceil(2));
+        assert_eq!(convert(&mut halve, &input).len(), len.div_ceil(2));
     }
 }
 
 #[test]
 fn nothing_is_left_over_from_the_previous_stream() {
-    let mut random = Random(3);
-    let (first, second) = (random.noise(777), random.noise(777));
-    let mut stage = up();
-    let expected = convert(&mut up(), &second);
+    fn check(mut stage: impl Stage + Clone) {
+        let mut random = Random(3);
+        let (first, second) = (random.noise(777), random.noise(777));
+        let expected = convert(&mut stage.clone(), &second);
 
-    convert(&mut stage, &first);
-    assert_close(&convert(&mut stage, &second), &expected);
+        convert(&mut stage, &first);
+        assert_close(&convert(&mut stage, &second), &expected);
 
-    let _ = stage.process(&first, &mut [0.0; 1000]);
-    stage.reset();
-    assert_close(&convert(&mut stage, &second), &expected);
+        let _ = stage.process(&first, &mut [0.0; 1000]);
+        stage.reset();
+        assert_close(&convert(&mut stage, &second), &expected);
+    }
+    check(up());
+    check(halve());
 }
 
 /// One loud sample turns into the filter's own curve, centred on that sample.
@@ -207,6 +217,7 @@ fn a_constant_stays_constant() {
         convert(&mut up(), &[0.5; 2000]),
         convert(&mut down(), &[0.5; 2000]),
         convert(&mut half(), &[0.5; 2000]),
+        convert(&mut halve(), &[0.5; 2000]),
     ] {
         // The edges fade, because there is silence next to them.
         for sample in &output[100..output.len() - 100] {
@@ -265,6 +276,7 @@ fn tones_come_through_clean() {
     check(&mut up(), 44_100.0, 48_000.0);
     check(&mut down(), 48_000.0, 44_100.0);
     check(&mut half(), 96_000.0, 48_000.0);
+    check(&mut halve(), 96_000.0, 48_000.0);
 }
 
 /// Frequencies that the lower rate can't hold, which would fold into the music.
@@ -275,7 +287,7 @@ fn high_frequencies_do_not_fold_down() {
         let input: Vec<f32> = (0..24_000)
             .map(|i| (0.5 * (angle * f64::from(i)).sin()) as f32)
             .collect();
-        let output = convert(&mut half(), &input);
+        let output = convert(&mut halve(), &input);
         let middle = &output[3000..9000];
         let power = middle.iter().map(|&y| f64::from(y).powi(2)).sum::<f64>() / 6000.0;
         let level = 10.0 * (power / 0.125).log10();

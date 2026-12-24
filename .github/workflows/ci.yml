@@ -20,9 +20,11 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets
       - run: cargo test --workspace
+      - name: sincope without AVX2
+        run: cargo test -p sincope --no-default-features
       - run: cargo doc --workspace --no-deps
       - name: sincope builds without an operating system
-        run: cargo build -p sincope --target thumbv7em-none-eabihf
+        run: cargo build -p sincope --no-default-features --target thumbv7em-none-eabihf
       - name: The diagrams match the code
         run: cargo run -p sincope --example figures && git diff --exit-code crates/sincope/docs/figures
 
