@@ -83,13 +83,22 @@ This was the biggest cause of the lost treble: a 20 kHz tone came out 2.9 dB too
 | Unwanted signal at 1 kHz | -88 dB | -141 dB |
 | Unwanted signal at 20 kHz | -48 dB | -128 dB |
 
-Time to convert one minute of mono audio, on one core of a cloud server (Xeon). Your CPU will give different numbers, but the order should be similar:
+## Speed, next to soxr
 
-| | sincope | sincope without AVX2 | soxr (HQ) |
+soxr's HQ setting uses a steeper filter than sincope does. Steeper means longer, so comparing the two directly isn't fair. This compares them with the same filter edges. It is the time for one minute of mono audio, on one core of a cloud server (Xeon), with soxr 0.1.3:
+
+| | sincope | sincope without AVX2 | soxr |
 |---|---|---|---|
-| 44.1 to 48 kHz | 13 ms | 19 ms | 23 ms |
-| 96 to 48 kHz | 6 ms | 10 ms | 15 ms |
+| 44.1 to 48 kHz, clean up to 20 kHz | 13 ms | 19 ms | 24 ms |
+| 44.1 to 48 kHz, as steep as soxr HQ | 24 ms | 38 ms | 24 ms |
+| 96 to 48 kHz, clean up to 20 kHz | 7 ms | 11 ms | 18 ms |
+| 96 to 48 kHz, as steep as soxr HQ | 37 ms | 68 ms | 16 ms |
+
+- **Clean up to 20 kHz** is what sincope is tuned for. Up to there, both are equally clean. Above it, unwanted signals get through.
+- **As steep as soxr HQ** also keeps the range above 20 kHz clean. soxr's time hardly depends on how steep the filter is, and sincope's does. For 96 to 48 kHz, the steep filter also can't skip any weights.
+- soxr's 32-bit code uses SSE, which handles 4 numbers at a time, like sincope without AVX2.
 
 ## Still to come
 
+- A steep filter that is as fast as soxr's for 96 to 48 kHz
 - Choosing a conversion by type, such as `Resampler<Cd48k, Fast>`
