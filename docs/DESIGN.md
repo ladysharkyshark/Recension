@@ -53,7 +53,7 @@ Bit depth is separate: a 24-bit file at 44.1 or 48kHz becomes 16-bit without res
       core       types, tag mapping, naming, planning rules. No I/O
       tags       read and write tags
       codec      FLAC, Opus, AVIF, format normalization
-      lyrics     lrcmux client, sidecar and embedded lyrics
+      web        finds lyrics on lrcmux and covers in the Cover Art Archive
       index      SQLite database
       match      compares an album with MusicBrainz releases and picks one. No I/O
       musicbrainz  asks MusicBrainz about releases with `musicbrainz-api`, keeps the answers
@@ -166,6 +166,29 @@ A part in `{}` disappears if one of its tags is missing. Without any other tag, 
 can't be named. A slash in a tag becomes `∕`, and other troublesome characters become
 lookalikes. Names are at most 240 bytes long. Unknown variables are errors, so that typing
 mistakes show up in the settings and not in the library.
+
+## Lyrics and covers
+
+`core::lyrics` decides which lyrics a song gets from its tags and the files next to it.
+Texts count as the same if they only differ in spaces, details like `[ar:Björk]` or the
+times of single words.
+
+| The song has | Result |
+|---|---|
+| timestamps, and all of those agree | Those |
+| timestamps that disagree | Look online, otherwise ask |
+| only text without timestamps | Look online, otherwise keep it |
+| nothing | Look online |
+
+`web` asks lrcmux for lyrics with timestamps. If they go on for more than 5 seconds after
+the song has ended, they're for another version, and count as not found. Lyrics files in
+an unclear encoding are reported instead of guessed.
+
+A cover is the image in the folder, then the one inside the songs. Only without both, `web`
+asks the Cover Art Archive for the front of the release at 1200 pixels, and then for the
+one of its release group.
+
+A busy or broken server is never taken for "nothing found".
 
 ## Import
 
