@@ -5,17 +5,18 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use recension_engine::Engine;
 use recension_engine::config::{Config, Folders};
 use recension_engine::core::library::{Filter, Library};
 use recension_engine::core::problem::ProblemKind;
+use recension_engine::lossy::run;
 use recension_engine::scan::{Event, Options, Summary};
+use recension_engine::{Engine, Running};
 
 use crate::command::{Command, Id};
 use crate::interrupt::Interrupt;
 use crate::output::{human, json};
 
-/// How often to look for Ctrl+C during a scan.
+/// How often to look for Ctrl+C while something runs.
 const PATIENCE: Duration = Duration::from_millis(100);
 
 /// An engine, and the library as it was after the last scan.
@@ -91,6 +92,7 @@ impl Session {
                     }
                 }
             }
+            Command::Sync { dry_run, yes } => self.sync(dry_run, yes, out)?,
             Command::Config { change } => {
                 if let Some(change) = change {
                     let file = self.folders.config_file();
@@ -126,23 +128,91 @@ impl Session {
     fn scan(&mut self, options: Options) -> anyhow::Result<Summary> {
         // Even a scan that fails halfway may have saved something.
         self.library = None;
+        self.wait(self.engine.scan(options), scan_progress)
+    }
+
+    fn sync(&mut self, dry_run: bool, yes: bool, out: &mut impl Write) -> anyhow::Result<()> {
+        self.library = None;
+        let Some(prepared) = self.wait(self.engine.plan_lossy(), scan_progress)? else {
+            bail!("stopped before changing anything");
+        };
+        human::summary(out, prepared.scan())?;
+        human::plan(out, prepared.plan(), dry_run)?;
+        let doubts = prepared.doubts();
+        for doubt in &doubts {
+            writeln!(out, "{doubt}")?;
+        }
+        if dry_run || prepared.plan().actions.is_empty() {
+            return Ok(());
+        }
+        if yes && !doubts.is_empty() {
+            bail!("nothing changed. Run it without --yes to decide about this");
+        }
+        let is_sure = yes
+            || (confirm("Continue?", out)?
+                && (doubts.is_empty() || confirm("Are you sure?", out)?));
+        if !is_sure {
+            bail!("nothing changed");
+        }
+
+        let summary = self.wait(prepared.run(), |event: &run::Event| {
+            format!("{} of {} files", event.done, event.total)
+        })?;
+        human::lossy_summary(out, &summary)?;
+        if summary.cancelled {
+            bail!("stopped early, and the next sync continues");
+        }
+        if !summary.failures.is_empty() {
+            bail!("the next sync tries again what failed");
+        }
+        Ok(())
+    }
+
+    /// Shows the progress of something until it's done. Ctrl+C cancels it.
+    fn wait<E, T>(
+        &self,
+        running: Running<E, T>,
+        describe: impl Fn(&E) -> String,
+    ) -> anyhow::Result<T> {
         let ctrl_c = self.interrupt.catch();
-        let scan = self.engine.scan(options);
         let mut progress = Progress::new();
         loop {
-            match scan.events().recv_timeout(PATIENCE) {
-                // Only the newest event matters.
-                Ok(event) => progress.show(&scan.events().try_iter().last().unwrap_or(event)),
+            match running.events().recv_timeout(PATIENCE) {
+                Ok(event) => {
+                    // Only the newest event matters.
+                    let newest = running.events().try_iter().last().unwrap_or(event);
+                    progress.show(&describe(&newest));
+                }
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
             }
             if ctrl_c.is_caught() {
-                scan.cancel();
+                running.cancel();
             }
         }
         drop(progress);
-        Ok(scan.finish()?)
+        Ok(running.finish()?)
     }
+}
+
+fn scan_progress(event: &Event) -> String {
+    match event {
+        Event::Listing { files } => format!("Found {files} files"),
+        Event::Reading { done, total, .. } => format!("Read {done} of {total} files"),
+    }
+}
+
+/// Asks a question. Anything but a yes is a no, including the end of the input.
+fn confirm(question: &str, out: &mut impl Write) -> io::Result<bool> {
+    write!(out, "{question} [y/N] ")?;
+    out.flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    if !answer.ends_with('\n') {
+        writeln!(out)?;
+    }
+    let answer = answer.trim();
+    Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
 }
 
 /// A line that keeps changing, if there's a terminal to show it on.
@@ -160,15 +230,9 @@ impl Progress {
         }
     }
 
-    fn show(&mut self, event: &Event) {
-        if !self.is_shown {
-            return;
-        }
-        match event {
-            Event::Listing { files } => eprint!("{}Found {files} files", Self::CLEAR),
-            Event::Reading { done, total, .. } => {
-                eprint!("{}Read {done} of {total} files", Self::CLEAR);
-            }
+    fn show(&mut self, text: &str) {
+        if self.is_shown {
+            eprint!("{}{text}", Self::CLEAR);
         }
     }
 }

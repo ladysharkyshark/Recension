@@ -10,7 +10,7 @@ use signal_hook::flag;
 /// The exit code that shells use for Ctrl+C.
 const EXIT_CODE: i32 = 130;
 
-/// Lets a scan end properly on Ctrl+C. Otherwise, and the second time, Ctrl+C
+/// Lets a scan or a sync end properly on Ctrl+C. Otherwise, and the second time, Ctrl+C
 /// quits right away as usual.
 pub struct Interrupt {
     quits: Arc<AtomicBool>,

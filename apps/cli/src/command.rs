@@ -36,6 +36,18 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Update the lossy copy for your phone
+    ///
+    /// This scans the library, shows what has to change, and asks before doing it.
+    #[command(visible_alias = "y")]
+    Sync {
+        /// Only list the changes
+        #[arg(long, short = 'n')]
+        dry_run: bool,
+        /// Don't ask, unless something looks wrong
+        #[arg(long, short, conflicts_with = "dry_run")]
+        yes: bool,
+    },
     /// Show or change the settings
     #[command(visible_alias = "c")]
     Config {
@@ -64,6 +76,19 @@ pub enum ConfigChange {
         #[arg(value_parser = named(Theme::ALL, Theme::name))]
         theme: Theme,
     },
+    /// Set the folder for the lossy copy
+    LossyCopy {
+        /// The full path. It can start with ~, and has to exist
+        #[arg(required = true, value_name = "FOLDER")]
+        folder: Vec<String>,
+    },
+    /// Set how good songs in the lossy copy are
+    LossyBitrate {
+        /// The average for stereo, in kbit/s. A new one means encoding everything
+        /// again
+        #[arg(value_name = "KBIT/S")]
+        bitrate: u16,
+    },
 }
 
 impl From<ConfigChange> for Change {
@@ -72,6 +97,8 @@ impl From<ConfigChange> for Change {
             ConfigChange::Library { folder } => Self::Library(folder.join(" ").into()),
             ConfigChange::FirstPage { page } => Self::FirstPage(page),
             ConfigChange::Theme { theme } => Self::Theme(theme),
+            ConfigChange::LossyCopy { folder } => Self::LossyCopy(folder.join(" ").into()),
+            ConfigChange::LossyBitrate { bitrate } => Self::LossyBitrate(bitrate),
         }
     }
 }

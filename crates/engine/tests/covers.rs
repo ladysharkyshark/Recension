@@ -32,6 +32,8 @@ impl Setup {
             last_page: folder.path().join("last-page"),
             first_page: FirstPage::default(),
             theme: Theme::default(),
+            lossy_copy: None,
+            lossy_bitrate: 96,
         };
         let setup = Self {
             folder,
