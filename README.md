@@ -20,3 +20,7 @@ recension
 ## The rest
 
 The workspace also holds [`sincope`](crates/sincope), a standalone sample rate converter.
+
+## Development
+
+`nix develop` opens a shell with Rust and everything else the workspace needs, on x86-64 Linux.
