@@ -1,0 +1,16 @@
+[package]
+name = "sincope"
+version = "0.0.0"
+edition = "2024"
+# `f32::algebraic_add`, which the fast loops will rely on, is stable since 1.98.
+rust-version = "1.98"
+description = "Sample rate conversion for fixed ratios, with filters built at compile time"
+repository = "https://github.com/ladysharkyshark/Recension"
+license = "MIT OR Apache-2.0"
+categories = ["multimedia::audio", "no-std"]
+keywords = ["audio", "resampling", "sample-rate", "dsp", "sinc"]
+# Not ready for crates.io until the converter exists.
+publish = false
+
+[lints]
+workspace = true
