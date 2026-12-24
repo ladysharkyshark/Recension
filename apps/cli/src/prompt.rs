@@ -1,0 +1,94 @@
+//! The interactive session, with one-letter commands like in `fdisk`.
+
+use std::io::Write;
+
+use clap::{Parser, Subcommand};
+use rustyline::error::ReadlineError;
+use rustyline::{Config, DefaultEditor};
+
+use crate::command::Command;
+use crate::session::Session;
+
+const HELP: &str = "\
+  s          look for new and changed files
+  a [WORDS]  list albums
+  t [WORDS]  list tracks
+  w ID       show everything about an album or a track, like: w a12
+  p          count problems
+  h          this list
+  q          quit
+
+Lists can be limited to a problem, like: t beatles -p lyrics
+For all options of a command, add --help.
+";
+
+/// One line at the prompt.
+#[derive(Parser)]
+#[command(multicall = true, disable_help_subcommand = true)]
+struct Line {
+    #[command(subcommand)]
+    command: PromptCommand,
+}
+
+#[derive(Subcommand)]
+enum PromptCommand {
+    #[command(flatten)]
+    Shared(Command),
+    /// List the commands
+    #[command(visible_alias = "h")]
+    Help,
+    /// Leave
+    #[command(visible_alias = "q")]
+    Quit,
+}
+
+/// Runs commands until the user quits.
+pub fn run(session: &mut Session, out: &mut impl Write) -> anyhow::Result<()> {
+    writeln!(out, "Recension. Type h for help.")?;
+    if session.needs_first_scan()? {
+        writeln!(out, "Nothing has been scanned yet. Type s to start.")?;
+    }
+    let config = Config::builder().auto_add_history(true).build();
+    let mut editor = DefaultEditor::with_config(config)?;
+    loop {
+        out.flush()?;
+        let line = match editor.readline("> ") {
+            Ok(line) => line,
+            Err(ReadlineError::Interrupted) => continue,
+            Err(ReadlineError::Eof) => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        // There's no quoting, so that apostrophes just work.
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.is_empty() {
+            continue;
+        }
+        match Line::try_parse_from(words).map(|line| line.command) {
+            Ok(PromptCommand::Shared(command)) => {
+                if let Err(error) = session.run(command, out) {
+                    if crate::is_broken_pipe(&error) {
+                        return Err(error);
+                    }
+                    out.flush()?;
+                    eprintln!("{error}");
+                }
+            }
+            Ok(PromptCommand::Help) => out.write_all(HELP.as_bytes())?,
+            Ok(PromptCommand::Quit) => return Ok(()),
+            Err(error) => error.print()?,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory;
+
+    use super::*;
+
+    #[test]
+    fn the_commands_make_sense_to_clap() {
+        Line::command().debug_assert();
+        crate::Args::command().debug_assert();
+    }
+}

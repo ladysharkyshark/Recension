@@ -1,0 +1,27 @@
+[package]
+name = "recension-cli"
+version = "0.0.0"
+edition = "2024"
+description = "Recension on the command line"
+repository = "https://github.com/ladysharkyshark/Recension"
+publish = false
+
+[[bin]]
+name = "recension"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+recension-engine = { path = "../../crates/engine" }
+rustyline = { version = "19.0.0", default-features = false }
+serde_json = "1.0.157"
+signal-hook = "0.4.6"
+unicode-width = "0.2.3"
+
+[dev-dependencies]
+recension-testkit = { path = "../../crates/testkit" }
+tempfile = "3.27.0"
