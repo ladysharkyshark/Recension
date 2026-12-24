@@ -5,10 +5,10 @@
 //!
 //! | From | To | |
 //! |---|---|---|
-//! | 44.1 kHz | 48 kHz | |
-//! | 48 kHz | 44.1 kHz | |
-//! | 88.2 or 176.4 kHz | 44.1 kHz | much faster |
-//! | 96 or 192 kHz | 48 kHz | much faster |
+//! | 44.1 kHz | 48 kHz | [`Full`] is fastest here |
+//! | 48 kHz | 44.1 kHz | [`Full`] is fastest here |
+//! | 88.2 or 176.4 kHz | 44.1 kHz | [`Fast`] is fastest here |
+//! | 96 or 192 kHz | 48 kHz | [`Fast`] is fastest here |
 //! | 48 kHz | 16 kHz | for speech, [`Full`] only |
 //!
 //! For others, see [`convert!`](crate::convert!).

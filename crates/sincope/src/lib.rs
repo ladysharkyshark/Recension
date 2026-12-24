@@ -29,9 +29,9 @@
 //! | [`mod@convert`] | How do I get from 44.1 kHz to 48 kHz? |
 //! | [`quality`] | How clean should it be? |
 //! | [`stage`] | How do samples flow through one filter? |
-//! | `fft` | What if the filter is very long? |
 //! | `kernel` | How do we multiply and add as fast as possible? |
 //! | [`table`] | What are the actual numbers to multiply with? |
+//! | `fft` | What if the filter is very long? |
 //! | [`filter`] | Which frequencies stay, and which go? |
 //! | [`window`] | How does the filter fade out? |
 //! | `math` | How do we compute sines and Bessel functions at compile time? |

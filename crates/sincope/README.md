@@ -12,7 +12,7 @@ resampler.finish(&mut output[progress.written..]);
 
 It has no dependencies, needs no operating system and is meant to be fast. It isn't published yet.
 
-- `Resampler<44_100, 48_000, Full>` is cleaner above 20 kHz, and faster for these two rates. It needs more memory
+- `Resampler<44_100, 48_000, Full>` is cleaner above 20 kHz, and faster for these two rates. It needs more memory, and isn't meant for live audio
 - `Channels` converts stereo and more
 - `convert!` adds other rates and qualities:
 
@@ -36,7 +36,7 @@ More about it:
 
 ## Speed
 
-`Fast` and `Full` are both quicker than soxr with an equally steep filter, on the one machine measured so far. See [the measurements](docs/from-dasp-fixed.md#speed-next-to-soxr).
+`Fast` and `Full` are both quicker than soxr with an equally steep filter, on both machines measured so far. See [the measurements](docs/from-dasp-fixed.md#speed-next-to-soxr).
 
 ## Benchmarks
 

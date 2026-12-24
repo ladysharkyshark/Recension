@@ -15,6 +15,9 @@
 //!
 //! Splitting a filter into rows like this is called a
 //! [polyphase filter](https://ccrma.stanford.edu/~jos/sasp/Polyphase_Decomposition.html).
+//!
+//! Two kinds of filters have something better: a [`HalfBand`] skips the weights
+//! that are zero, and a [`Spectrum`] is for very long ones.
 
 use crate::{fft, filter::WindowedSinc};
 

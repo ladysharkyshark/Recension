@@ -15,10 +15,10 @@ Each layer only uses the ones above it.
 | `math` | Sine and Bessel functions that run at compile time | done |
 | `window` | How a filter fades out | done |
 | `filter` | From "keep up to 20 kHz" to a curve | done |
-| `table` | The curve as rows of `f32`, one row per position between input samples | done |
 | `fft` | From samples to frequencies and back, private | done |
+| `table` | The curve as rows of `f32`, one row per position between input samples, or as gains for an FFT | done |
 | `kernel` | The inner loops, private | done |
-| `stage` | Samples flowing through one filter: any ratio, or halving the rate | done |
+| `stage` | Samples flowing through one filter: any ratio, halving the rate, or very steep | done |
 | `quality` | How clean a conversion should be | done |
 | `convert` | One or two stages in a row, from one sample rate to another | done |
 | `channels` | Stereo and more | done |

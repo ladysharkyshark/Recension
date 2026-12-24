@@ -89,7 +89,18 @@ This was the biggest cause of the lost treble: a 20 kHz tone came out 2.9 dB too
 
 ## Speed, next to soxr
 
-soxr's HQ setting uses a steeper filter than sincope does. Steeper means longer, so comparing the two directly isn't fair. This compares them with the same filter edges. It is the time for one minute of mono audio, on one core of a cloud server (Xeon), with soxr 0.1.3. The server's speed varies, but these were all measured together:
+soxr's HQ setting uses a steeper filter than `Fast` does. Steeper means longer, so comparing the two directly isn't fair. This compares them with about the same filter edges. It is the time for one minute of mono audio on one core, with soxr 0.1.3.
+
+On a laptop with a Ryzen 7 7840HS:
+
+| | sincope | soxr |
+|---|---|---|
+| 44.1 to 48 kHz, `Fast` | 8.1 ms | 15.5 ms |
+| 44.1 to 48 kHz, `Full` | 5.3 ms | 16.3 ms |
+| 96 to 48 kHz, `Fast` | 4.2 ms | 13.7 ms |
+| 96 to 48 kHz, `Full` | 8.2 ms | 13.7 ms |
+
+On a cloud server (Xeon), also without AVX2:
 
 | | sincope | sincope without AVX2 | soxr |
 |---|---|---|---|
@@ -99,5 +110,5 @@ soxr's HQ setting uses a steeper filter than sincope does. Steeper means longer,
 | 96 to 48 kHz, `Full` | 17 ms | 21 ms | 27 ms |
 
 - **`Fast`** is clean up to 20 kHz. Up to there, both are equally clean. Above it, unwanted signals get through.
-- **`Full`** is about as steep as soxr HQ, and also keeps the range above 20 kHz clean. Both use an FFT for this. From 44.1 to 48 kHz, that is even faster than `Fast`.
-- soxr's 32-bit code uses SSE, which handles 4 numbers at a time, like sincope without AVX2.
+- **`Full`** is about as steep as soxr HQ, and also keeps the range above 20 kHz clean. From 44.1 to 48 kHz, its FFT is even faster than `Fast`.
+- soxr's 32-bit code uses SSE, which handles 4 numbers at a time, like sincope without AVX2. So the last two columns compare the two without the help of newer instructions.

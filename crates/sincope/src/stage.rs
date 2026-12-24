@@ -383,10 +383,10 @@ impl<const PAIRS: usize> Stage for Halve<PAIRS> {
     }
 }
 
-/// Samples that [`Spectral`] converts at a time, at the higher rate.
+/// Room for the two blocks that [`Spectral`] converts at a time.
 const PAIR: usize = 2 * fft::LONGEST;
 
-/// Doubles or halves the sample rate with a very steep filter.
+/// Converts between simple ratios with a very steep filter.
 ///
 /// It converts blocks of audio to frequencies, applies the filter there, and
 /// converts them back. Unlike with the other stages, a longer filter hardly takes
