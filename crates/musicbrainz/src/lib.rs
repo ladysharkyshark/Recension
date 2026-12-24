@@ -40,9 +40,8 @@ const KEEP_SEARCHES: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Releases rarely change.
 const KEEP_RELEASES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
-/// How long to keep trying when MusicBrainz is busy. It often refuses half of all
-/// requests, and `musicbrainz_api` doubles its pause each time, up to a minute. With
-/// its usual limit of two minutes, 1.5% of requests would fail.
+/// How long to keep trying when MusicBrainz is busy. The second or third request
+/// usually gets through, but waiting longer is better than failing.
 const PATIENCE: Duration = Duration::from_secs(10 * 60);
 
 /// How often to ask again after a connection broke in the middle. `musicbrainz_api`
