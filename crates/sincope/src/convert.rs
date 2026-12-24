@@ -172,15 +172,14 @@ impl<const FROM: u32, const TO: u32, Q: Convert<FROM, TO>> fmt::Debug for Resamp
 /// | Steps | For | |
 /// |---|---|---|
 /// | `halve` | half the rate | needs [`Folding::AbovePassband`], as in [`Fast`] |
-/// | `sharp_halve` | half the rate | best for steep filters, as in [`Full`] |
-/// | `halve, halve` | a quarter | both as `halve` |
-/// | `halve, sharp_halve` | a quarter | best for steep filters |
-/// | `sharp_double, ratio` | any ratio | best for steep filters |
+/// | `halve, halve` | a quarter | the same |
+/// | `sharp` | simple ratios, up to 147 to 160 | needs [`Folding::Nowhere`], as in [`Full`] |
+/// | `halve, sharp` | a quarter | the same |
 ///
-/// With two steps, write the rate in between as well. For `sharp_double`, that is
-/// twice the first one.
+/// With two steps, write the rate in between as well.
 ///
 /// [`Folding::AbovePassband`]: crate::quality::Folding::AbovePassband
+/// [`Folding::Nowhere`]: crate::quality::Folding::Nowhere
 ///
 /// ```
 /// # use sincope::{Fast, convert};
@@ -195,8 +194,8 @@ impl<const FROM: u32, const TO: u32, Q: Convert<FROM, TO>> fmt::Debug for Resamp
 /// convert! {
 ///     struct Steep: Full;
 ///
-///     64_000 => 32_000, sharp_halve;
-///     32_000 => 64_000 => 48_000, sharp_double, ratio;
+///     32_000 => 48_000, sharp;
+///     128_000 => 64_000 => 32_000, halve, sharp;
 /// }
 /// ```
 ///
@@ -299,9 +298,9 @@ macro_rules! convert {
         };
     };
 
-    ($quality:ty: $from:literal => $to:literal, sharp_halve) => {
+    ($quality:ty: $from:literal => $to:literal, sharp) => {
         const _: () = {
-            $crate::convert!(@sharp SPECTRUM, Sharp, $from, $to, 1, 2, $from,
+            $crate::convert!(@sharp SPECTRUM, Sharp, $from, $to,
                 <$quality as $crate::quality::Quality>::PROFILE.response($from, $to));
 
             impl $crate::convert::Convert<$from, $to> for $quality {
@@ -314,24 +313,12 @@ macro_rules! convert {
         };
     };
 
-    ($quality:ty: $from:literal => $middle:literal => $to:literal, halve, sharp_halve) => {
+    ($quality:ty: $from:literal => $middle:literal => $to:literal, halve, sharp) => {
         const _: () = {
             $crate::convert!(@halve FIRST, First, $from, $middle,
                 <$quality as $crate::quality::Quality>::PROFILE.first_response($middle, $to));
-            $crate::convert!(@sharp SECOND, Second, $middle, $to, 1, 2, $middle,
+            $crate::convert!(@sharp SECOND, Second, $middle, $to,
                 <$quality as $crate::quality::Quality>::PROFILE.response($middle, $to));
-            $crate::convert!(@chain $quality, $from, $to);
-        };
-    };
-
-    ($quality:ty: $from:literal => $middle:literal => $to:literal, sharp_double, ratio) => {
-        const _: () = {
-            const PROFILE: $crate::quality::Profile =
-                <$quality as $crate::quality::Quality>::PROFILE;
-            $crate::convert!(@sharp FIRST, First, $from, $middle, 2, 1, $middle,
-                PROFILE.response($from, $to));
-            $crate::convert!(@ratio SECOND, Second, $middle, $to,
-                PROFILE.last_response(PROFILE.response($from, $to), $middle));
             $crate::convert!(@chain $quality, $from, $to);
         };
     };
@@ -360,15 +347,17 @@ macro_rules! convert {
         type $stage = $crate::stage::Halve<{ $response.design($from as f64).pairs() }>;
     };
 
-    (@sharp $spectrum:ident, $stage:ident, $from:literal, $to:literal,
-        $up:literal, $down:literal, $rate:literal, $response:expr) => {
-        const _: () = assert!($from * $up == $to * $down, "this needs exactly half or double the rate");
-
+    (@sharp $spectrum:ident, $stage:ident, $from:literal, $to:literal, $response:expr) => {
         #[allow(long_running_const_eval)]
-        static $spectrum: $crate::table::Spectrum<$up, $down> =
-            $crate::table::Spectrum::new(&$response.design($rate as f64));
+        static $spectrum: $crate::table::Spectrum<
+            { $crate::convert::ratio($from, $to).0 },
+            { $crate::convert::ratio($from, $to).1 },
+        > = $crate::table::Spectrum::new(&$response.design($from as f64));
 
-        type $stage = $crate::stage::Spectral<$up, $down>;
+        type $stage = $crate::stage::Spectral<
+            { $crate::convert::ratio($from, $to).0 },
+            { $crate::convert::ratio($from, $to).1 },
+        >;
     };
 
     (@chain $quality:ty, $from:literal, $to:literal) => {
@@ -400,10 +389,10 @@ convert!(Fast: 96_000 => 48_000, halve);
 convert!(Fast: 176_400 => 88_200 => 44_100, halve, halve);
 convert!(Fast: 192_000 => 96_000 => 48_000, halve, halve);
 
-convert!(Full: 44_100 => 88_200 => 48_000, sharp_double, ratio);
-convert!(Full: 48_000 => 96_000 => 44_100, sharp_double, ratio);
-convert!(Full: 88_200 => 44_100, sharp_halve);
-convert!(Full: 96_000 => 48_000, sharp_halve);
-convert!(Full: 176_400 => 88_200 => 44_100, halve, sharp_halve);
-convert!(Full: 192_000 => 96_000 => 48_000, halve, sharp_halve);
-convert!(Full: 48_000 => 16_000);
+convert!(Full: 44_100 => 48_000, sharp);
+convert!(Full: 48_000 => 44_100, sharp);
+convert!(Full: 88_200 => 44_100, sharp);
+convert!(Full: 96_000 => 48_000, sharp);
+convert!(Full: 176_400 => 88_200 => 44_100, halve, sharp);
+convert!(Full: 192_000 => 96_000 => 48_000, halve, sharp);
+convert!(Full: 48_000 => 16_000, sharp);

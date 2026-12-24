@@ -208,13 +208,20 @@ Read more: [Optimizing the half-band filters in multistage decimation and interp
 
 A filter is much simpler for frequencies than for samples: keep this one, remove that one. That is one multiplication for each frequency, and the length of the filter doesn't matter. So `Spectral`:
 
-1. turns a block of 2048 samples into 2048 frequencies
+1. turns a block of samples into the same number of frequencies
 2. multiplies each frequency with the filter's gain
 3. turns them back into samples
 
 The [fast Fourier transform](https://en.wikipedia.org/wiki/Cooley%E2%80%93Tukey_FFT_algorithm) (FFT) does steps 1 and 3 quickly.
 
-**Changing the rate** happens between the steps. To halve it, the upper half of the frequencies is added to the lower half, and step 3 makes 1024 samples instead of 2048. The filter has removed what would get in the way. To double it, all frequencies are repeated, and the filter removes the copy.
+**Changing the rate** happens between the steps. A block covers the same time before and after, so a different rate just means a different number of samples:
+
+| | Samples in | Samples out |
+|---|---|---|
+| 96 to 48 kHz | 2048 | 1024 |
+| 44.1 to 48 kHz | 2352 | 2560 |
+
+Going down, step 3 leaves out the highest frequencies. The filter has removed them already. Going up, it adds higher ones that are zero.
 
 **Blocks have wrong ends.** An FFT treats a block as if it repeats forever, so near the start, the filter reaches around to the end. Those samples are dropped, and blocks overlap to make up for it:
 
@@ -222,7 +229,7 @@ The [fast Fourier transform](https://en.wikipedia.org/wiki/Cooley%E2%80%93Tukey_
 
 **Two blocks at once.** An FFT works with complex numbers, which have two parts. Audio only needs one, so the second part holds the next block. They never mix, because the filter is symmetric.
 
-**From 44.1 to 48 kHz**, the rate is doubled first, with the steep filter. Now there is nothing between 22.05 and 66.15 kHz, so the table that goes from 88.2 to 48 kHz has a lot of room. It has 80 rows of 18 weights, instead of 160 rows of about 190.
+**How the FFT gets its speed.** It splits a long transform into many tiny ones, in several passes. Transforms of four are the best deal, because they need no multiplication except for joining them. So 2048 is 4 · 4 · 4 · 4 · 4 · 2. The lengths for 44.1 kHz also need other sizes: 2352 is 4 · 4 · 3 · 7 · 7, and 2560 is 4 · 4 · 4 · 4 · 2 · 5.
 
 In the code: [`fft.rs`](../src/fft.rs), `Spectrum` in [`table.rs`](../src/table.rs) and `Spectral` in [`stage.rs`](../src/stage.rs).
 

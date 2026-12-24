@@ -384,7 +384,7 @@ impl<const PAIRS: usize> Stage for Halve<PAIRS> {
 }
 
 /// Samples that [`Spectral`] converts at a time, at the higher rate.
-const PAIR: usize = 2 * fft::LARGE;
+const PAIR: usize = 2 * fft::LONGEST;
 
 /// Doubles or halves the sample rate with a very steep filter.
 ///
@@ -396,8 +396,8 @@ const PAIR: usize = 2 * fft::LARGE;
 #[doc = include_str!("../docs/figures/blocks.svg")]
 /// </div>
 ///
-/// It works on two blocks of up to 2048 samples at a time, so the output lags
-/// further behind than with the others, and it needs about 32 KB of stack space.
+/// It works on two blocks of up to 2560 samples at a time, so the output lags
+/// further behind than with the others, and it needs about 40 KB of stack space.
 #[derive(Clone, Debug)]
 pub struct Spectral<const UP: usize, const DOWN: usize> {
     spectrum: &'static Spectrum<UP, DOWN>,
@@ -452,7 +452,7 @@ impl<const UP: usize, const DOWN: usize> Spectral<UP, DOWN> {
                 return progress;
             }
 
-            (self.start, self.end) = (0, 2 * step * UP / DOWN);
+            (self.start, self.end) = (0, 2 * (step / DOWN * UP));
             kernel::spectral::<UP, DOWN>(
                 self.spectrum,
                 &self.input[..full],

@@ -47,15 +47,15 @@ An earlier sketch had a name for each conversion, such as `Cd48k`. The rates the
 - **Safe loops that LLVM vectorizes.** Hand-written SIMD only once those stop improving. The only `unsafe` is the call to the AVX2 version, after checking that the CPU has it.
 - **Stable Rust.** Nightly features are fine where they help, but nothing measured so far needs one.
 - **Algebraic float operations** in the inner loops (`f32::algebraic_add`). They let LLVM reorder sums, which is where most of the speed comes from. In exchange, results may differ in the last bits between CPUs or chunk sizes.
-- **Two qualities.** *Fast* is clean up to 20 kHz. *Full* is clean across the whole band. It takes 1.3 to 1.8 times as long, collects a few thousand samples before it writes any, and needs more memory.
+- **Two qualities.** *Fast* is clean up to 20 kHz. *Full* is clean across the whole band. It takes 1.3 to 1.8 times as long when halving the rate, but is faster between 44.1 and 48 kHz. It collects a few thousand samples before it writes any, and needs more memory: about 40 KB for each channel, 40 KB of stack and 110 KB of tables.
 - **No code from soxr**, which is LGPL. It is only used for comparison.
 
 ## Conversions
 
 | From | To | *Fast* | *Full* |
 |---|---|---|---|
-| 44.1 kHz | 48 kHz | 160 filter rows | doubled with an FFT, then 80 short rows |
-| 48 kHz | 44.1 kHz | 147 filter rows | doubled with an FFT, then 147 short rows |
+| 44.1 kHz | 48 kHz | 160 filter rows | one FFT |
+| 48 kHz | 44.1 kHz | 147 filter rows | one FFT |
 | 96 or 88.2 kHz | half | one halving | one FFT |
-| 48 kHz | 16 kHz | not possible, there is nothing up to 20 kHz | one row |
+| 48 kHz | 16 kHz | not possible, there is nothing up to 20 kHz | one FFT |
 | 192 or 176.4 kHz | a quarter | two halvings | one halving, then one FFT |

@@ -184,63 +184,78 @@ impl<const PAIRS: usize> HalfBand<PAIRS> {
 /// A long filter as a spectrum, for [`Spectral`](crate::stage::Spectral).
 ///
 /// Applying it takes one multiplication per frequency, however long the filter
-/// is. It either halves or doubles the rate, so `UP / DOWN` is 1 / 2 or 2 / 1.
+/// is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Spectrum<const UP: usize, const DOWN: usize> {
     /// How much to multiply each frequency with, in the order of
     /// [`fft::position`].
-    pub(crate) gains: [f32; fft::LARGE],
+    pub(crate) gains: [f32; fft::LONGEST],
     /// Samples at each end of a block of input that only help to compute the
     /// others.
     pub(crate) overlap: usize,
 }
 
 impl<const UP: usize, const DOWN: usize> Spectrum<UP, DOWN> {
-    /// Samples in a block of input.
-    pub(crate) const INPUT: usize = fft::LARGE / UP;
+    /// Samples in a block of input and in a block of output.
+    pub(crate) const INPUT: usize = Self::BLOCK * DOWN;
+    pub(crate) const OUTPUT: usize = Self::BLOCK * UP;
+
+    /// The largest power of two that keeps both short enough.
+    const BLOCK: usize = {
+        let longest = fft::LONGEST / if UP > DOWN { UP } else { DOWN };
+        assert!(longest >= 16, "the ratio is too complicated for an FFT");
+        1 << longest.ilog2()
+    };
+
+    pub(crate) const FORWARD: &'static fft::Plan = &fft::Plan::new(Self::INPUT);
+    pub(crate) const INVERSE: &'static fft::Plan = &fft::Plan::new(Self::OUTPUT);
 
     /// Work out the spectrum.
     ///
-    /// The filter has to be designed for the higher of the two rates.
+    /// The filter has to be designed for the rate of the input.
     ///
     /// # Panics
     ///
-    /// If the ratio isn't 1 / 2 or 2 / 1, or if the filter is longer than 1024
-    /// samples. In a `const` or `static`, that is a compile error.
+    /// In a `const` or `static`, these are compile errors:
+    ///
+    /// - The filter lets something through that the lower of the two rates can't
+    ///   hold.
+    /// - The filter is longer than half a block.
+    /// - `UP` or `DOWN` is more than 160, or has a prime factor above 7.
     #[must_use]
     pub const fn new(filter: &WindowedSinc) -> Self {
+        // A whole number of samples in both rates.
+        let overlap = filter.reach().next_multiple_of(DOWN);
         assert!(
-            UP == 1 && DOWN == 2 || UP == 2 && DOWN == 1,
-            "the rate must be halved or doubled"
-        );
-        assert!(
-            filter.taps() <= fft::LARGE / 2,
+            4 * overlap <= Self::INPUT,
             "the filter is too long. Use a lower attenuation or a wider transition"
         );
 
-        let mut half = [0.0; fft::LARGE / 2];
+        let mut half = [0.0; fft::LONGEST];
         let mut i = 0;
-        while i <= filter.reach() && i < half.len() {
+        while i <= filter.reach() {
             half[i] = filter.unscaled_at(i as f64);
             i += 1;
         }
-        let spectrum = fft::symmetric_spectrum(&half);
+        let (half, _) = half.split_at(filter.reach() + 1);
+        let spectrum = fft::symmetric_spectrum(half, Self::INPUT);
+
+        let nyquist = if UP < DOWN { Self::OUTPUT } else { Self::INPUT } / 2;
+        assert!(
+            spectrum[nyquist].abs() < 1e-5 * spectrum[0],
+            "an FFT needs `Folding::Nowhere`, as in `Full`"
+        );
 
         // The gain at 0 Hz should be 1. The transforms multiply by the number of
         // input samples, so this takes that out as well.
         let scale = 1.0 / (spectrum[0] * Self::INPUT as f64);
-        let mut gains = [0.0; fft::LARGE];
+        let mut gains = [0.0; fft::LONGEST];
         let mut i = 0;
-        while i < fft::LARGE {
+        while i < Self::INPUT {
             gains[fft::position(i)] = (spectrum[i] * scale) as f32;
             i += 1;
         }
-
-        Self {
-            gains,
-            // In input samples, and a whole number of output samples.
-            overlap: filter.reach().div_ceil(2) * 2 / UP,
-        }
+        Self { gains, overlap }
     }
 
     /// New input samples in each block.

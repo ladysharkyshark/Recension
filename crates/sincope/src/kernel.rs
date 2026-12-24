@@ -16,11 +16,8 @@
 //! loops are compiled a second time with AVX2 switched on, and [`for_this_cpu`]
 //! picks one while running.
 
-// The only `unsafe` in the crate is in `for_this_cpu`.
-#![allow(unsafe_code)]
-
 use crate::{
-    fft::{self, Buffer},
+    fft::{self, Buffer, position},
     table::{HalfBand, Spectrum, Table},
 };
 
@@ -41,6 +38,7 @@ macro_rules! for_this_cpu {
     ) => {
         $(#[$meta])*
         #[inline]
+        #[allow(unsafe_code)] // The only place in the crate.
         pub(crate) fn $name<$(const $param: usize),*>($($arg: $type),*) {
             #[cfg(all(feature = "std", target_arch = "x86_64", not(target_feature = "avx2")))]
             {
@@ -183,61 +181,83 @@ fn halve_generic<const PAIRS: usize>(
     *output = sums;
 }
 
-for_this_cpu! {
-    /// Apply a long filter to two blocks of input, and change the rate.
-    ///
-    /// The second block starts [`Spectrum::step`] samples after the first.
-    /// `output` gets the new samples of both.
-    fn spectral<const UP, const DOWN>(
-        spectrum: &Spectrum<UP, DOWN>,
-        input: &[f32],
-        output: &mut [f32],
-    ) = spectral_generic;
-}
-
-#[inline(always)]
-fn spectral_generic<const UP: usize, const DOWN: usize>(
+/// Apply a long filter to two blocks of input, and change the rate.
+///
+/// The second block starts [`Spectrum::step`] samples after the first. `output`
+/// gets the new samples of both.
+pub(crate) fn spectral<const UP: usize, const DOWN: usize>(
     spectrum: &Spectrum<UP, DOWN>,
     input: &[f32],
     output: &mut [f32],
 ) {
-    let len = Spectrum::<UP, DOWN>::INPUT;
+    let from_len = Spectrum::<UP, DOWN>::INPUT;
     let step = spectrum.step();
     let (mut a, mut b) = (Buffer::ZERO, Buffer::ZERO);
 
     // A transform works on complex numbers, but audio is real. So one block goes
     // into the real part and another into the imaginary part. The filter is
     // symmetric, which makes its spectrum real, so they never mix.
-    a.re[..len].copy_from_slice(&input[..len]);
-    a.im[..len].copy_from_slice(&input[step..][..len]);
-    let [frequencies, filtered] = fft::forward(len, &mut a, &mut b);
+    a.re[..from_len].copy_from_slice(&input[..from_len]);
+    a.im[..from_len].copy_from_slice(&input[step..][..from_len]);
+    let [from, to] = fft::forward(Spectrum::<UP, DOWN>::FORWARD, &mut a, &mut b);
 
-    let (low, high) = spectrum.gains.split_at(fft::SMALL);
-    for (from, to) in [
-        (&frequencies.re, &mut filtered.re),
-        (&frequencies.im, &mut filtered.im),
-    ] {
-        let (from_low, from_high) = from.split_at(fft::SMALL);
-        let (to_low, to_high) = to.split_at_mut(fft::SMALL);
-        for i in 0..fft::SMALL {
-            if UP == 1 {
-                // Halving the rate folds the upper half of the frequencies onto
-                // the lower half. The filter has removed what would be in the
-                // way.
-                let kept = from_low[i].algebraic_mul(low[i]);
-                to_low[i] = kept.algebraic_add(from_high[i].algebraic_mul(high[i]));
-            } else {
-                // Doubling it repeats all frequencies, and the filter removes
-                // the copy.
-                to_low[i] = from_low[i] * low[i];
-                to_high[i] = from_low[i] * high[i];
-            }
-        }
-    }
-    let [result, _] = fft::inverse(len * UP / DOWN, filtered, frequencies);
+    // `inverse` wants the parts swapped.
+    keep_low::<UP, DOWN>(spectrum, &from.re, &mut to.im);
+    keep_low::<UP, DOWN>(spectrum, &from.im, &mut to.re);
+    let [result, _] = fft::inverse(Spectrum::<UP, DOWN>::INVERSE, to, from);
 
-    let skip = spectrum.overlap * UP / DOWN;
-    let (first, second) = output.split_at_mut(step * UP / DOWN);
-    first.copy_from_slice(&result.re[skip..][..first.len()]);
-    second.copy_from_slice(&result.im[skip..][..second.len()]);
+    let skip = spectrum.overlap / DOWN * UP;
+    let (first, second) = output.split_at_mut(step / DOWN * UP);
+    first.copy_from_slice(&result.im[skip..][..first.len()]);
+    second.copy_from_slice(&result.re[skip..][..second.len()]);
 }
+
+for_this_cpu! {
+    /// Filter all frequencies that both rates can hold, and leave out the others.
+    ///
+    /// The low ones are at the start, and their negative twins at the end. So a
+    /// different length means that there is a gap in the middle, or an overlap.
+    fn keep_low<const UP, const DOWN>(
+        spectrum: &Spectrum<UP, DOWN>,
+        from: &[f32; fft::LONGEST],
+        to: &mut [f32; fft::LONGEST],
+    ) = keep_low_generic;
+}
+
+#[inline(always)]
+fn keep_low_generic<const UP: usize, const DOWN: usize>(
+    spectrum: &Spectrum<UP, DOWN>,
+    from: &[f32; fft::LONGEST],
+    to: &mut [f32; fft::LONGEST],
+) {
+    let (from_len, to_len) = (Spectrum::<UP, DOWN>::INPUT, Spectrum::<UP, DOWN>::OUTPUT);
+    let gains = &spectrum.gains[..from_len];
+    let (from, to) = (&from[..from_len], &mut to[..to_len]);
+
+    let half = from_len.min(to_len) / 2;
+    // `position` moves frequencies around in groups of 16.
+    let whole = half / 16 * 16;
+    to[whole..to_len - whole].fill(0.0);
+    for ((to, from), gain) in to.iter_mut().zip(from).zip(gains).take(whole) {
+        *to = from * gain;
+    }
+    let (to_end, from_end) = (&mut to[to_len - whole..], &from[from_len - whole..]);
+    for ((to, from), gain) in to_end
+        .iter_mut()
+        .zip(from_end)
+        .zip(&gains[from_len - whole..])
+    {
+        *to = from * gain;
+    }
+    for frequency in whole..half {
+        let at = position(frequency);
+        to[at] = from[at] * gains[at];
+        let (from_at, to_at) = (
+            position(from_len - 1 - frequency),
+            position(to_len - 1 - frequency),
+        );
+        to[to_at] = from[from_at] * gains[from_at];
+    }
+}
+
+pub(crate) use for_this_cpu;

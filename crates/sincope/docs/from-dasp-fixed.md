@@ -69,7 +69,7 @@ This was the biggest cause of the lost treble: a 20 kHz tone came out 2.9 dB too
 
 **Halving has its own loop.** It skips the weights that are zero.
 
-**Long filters use an FFT.** The original always multiplied samples with weights. For `Full`, sincope works with frequencies instead, which makes 96 to 48 kHz three times faster.
+**Long filters use an FFT.** The original always multiplied samples with weights. For `Full`, sincope works with frequencies instead, which makes it two to three times faster.
 
 **It finds out what the CPU can do.** The original was compiled for one kind of CPU. sincope uses AVX2 if it is there.
 
@@ -89,15 +89,15 @@ This was the biggest cause of the lost treble: a 20 kHz tone came out 2.9 dB too
 
 ## Speed, next to soxr
 
-soxr's HQ setting uses a steeper filter than sincope does. Steeper means longer, so comparing the two directly isn't fair. This compares them with the same filter edges. It is the time for one minute of mono audio, on one core of a cloud server (Xeon), with soxr 0.1.3:
+soxr's HQ setting uses a steeper filter than sincope does. Steeper means longer, so comparing the two directly isn't fair. This compares them with the same filter edges. It is the time for one minute of mono audio, on one core of a cloud server (Xeon), with soxr 0.1.3. The server's speed varies, but these were all measured together:
 
 | | sincope | sincope without AVX2 | soxr |
 |---|---|---|---|
-| 44.1 to 48 kHz, `Fast` | 13 ms | 19 ms | 25 ms |
-| 44.1 to 48 kHz, `Full` | 17 ms | 21 ms | 23 ms |
-| 96 to 48 kHz, `Fast` | 7 ms | 11 ms | 19 ms |
-| 96 to 48 kHz, `Full` | 12 ms | 15 ms | 17 ms |
+| 44.1 to 48 kHz, `Fast` | 16 ms | 25 ms | 33 ms |
+| 44.1 to 48 kHz, `Full` | 12 ms | 18 ms | 32 ms |
+| 96 to 48 kHz, `Fast` | 9 ms | 16 ms | 29 ms |
+| 96 to 48 kHz, `Full` | 17 ms | 21 ms | 27 ms |
 
 - **`Fast`** is clean up to 20 kHz. Up to there, both are equally clean. Above it, unwanted signals get through.
-- **`Full`** is about as steep as soxr HQ, and also keeps the range above 20 kHz clean. Both use an FFT for this.
+- **`Full`** is about as steep as soxr HQ, and also keeps the range above 20 kHz clean. Both use an FFT for this. From 44.1 to 48 kHz, that is even faster than `Fast`.
 - soxr's 32-bit code uses SSE, which handles 4 numbers at a time, like sincope without AVX2.

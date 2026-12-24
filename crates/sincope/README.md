@@ -12,7 +12,7 @@ resampler.finish(&mut output[progress.written..]);
 
 It has no dependencies, needs no operating system and is meant to be fast. It isn't published yet.
 
-- `Resampler<44_100, 48_000, Full>` is cleaner above 20 kHz, and a bit slower
+- `Resampler<44_100, 48_000, Full>` is cleaner above 20 kHz, and faster for these two rates. It needs more memory
 - `Channels` converts stereo and more
 - `convert!` adds other rates and qualities:
 

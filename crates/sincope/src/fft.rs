@@ -3,41 +3,47 @@
 //! A transform turns samples into frequencies. There, a filter of any length is
 //! a single multiplication per frequency. See section 13 of the maths guide.
 //!
-//! This is the [Cooley-Tukey algorithm][1] with four-way butterflies, arranged
-//! like [Stockham's version][2]: every pass reads one buffer and writes the
-//! other, from start to end. That gives long loops over neighbouring samples,
-//! which LLVM can vectorize.
+//! This is the [Cooley-Tukey algorithm][1], arranged like [Stockham's version][2]:
+//! every pass reads one buffer and writes the other. Each one does many small
+//! transforms, the *butterflies*. Most have four inputs, which is fastest, and
+//! 2, 3, 5 and 7 cover the lengths that aren't powers of four. The butterflies
+//! next to each other are independent, so LLVM can vectorize them.
 //!
 //! [1]: https://en.wikipedia.org/wiki/Cooley%E2%80%93Tukey_FFT_algorithm
 //! [2]: http://wwwa.pikara.ne.jp/okojisan/otfft-en/stockham1.html
 //!
 //! # Order
 //!
-//! In the second pass, that would leave loops of only four samples. So it writes
-//! like the first pass does. This swaps some frequencies, always within a group
-//! of 16. [`position`] says where each one is. [`inverse`] does the same steps
-//! backwards, so it expects that order, and the samples come out in the right one.
+//! In the second pass, that would leave only four butterflies next to each other.
+//! So it writes like the first pass does. This swaps some frequencies, always
+//! within a group of 16. [`position`] says where each one is. [`inverse`] does the
+//! same steps backwards, so it expects that order, and the samples come out in the
+//! right one.
+//!
+//! # Speed
+//!
+//! Every pass is a function of its own for [`for_this_cpu`]. In one large
+//! function, LLVM vectorizes some of them badly.
 
-use crate::math::{cos_pi, sin_pi};
+use crate::{
+    kernel::for_this_cpu,
+    math::{cos_pi, sin_pi},
+};
 
-/// The larger transform. The smaller one is half of it.
-pub(crate) const LARGE: usize = 2048;
-pub(crate) const SMALL: usize = LARGE / 2;
-
-static LARGE_TWIDDLES: Twiddles<{ LARGE / 4 }> = Twiddles::new();
-static SMALL_TWIDDLES: Twiddles<{ SMALL / 4 }> = Twiddles::new();
+/// The longest transform.
+pub(crate) const LONGEST: usize = 2560;
 
 /// Complex numbers, with the real and imaginary parts apart.
 #[derive(Clone)]
 pub(crate) struct Buffer {
-    pub(crate) re: [f32; LARGE],
-    pub(crate) im: [f32; LARGE],
+    pub(crate) re: [f32; LONGEST],
+    pub(crate) im: [f32; LONGEST],
 }
 
 impl Buffer {
     pub(crate) const ZERO: Self = Self {
-        re: [0.0; LARGE],
-        im: [0.0; LARGE],
+        re: [0.0; LONGEST],
+        im: [0.0; LONGEST],
     };
 }
 
@@ -49,176 +55,255 @@ pub(crate) const fn position(frequency: usize) -> usize {
 /// Three rotations for each butterfly, each as a cosine and a sine.
 type Rotations<'a> = [&'a [f32]; 6];
 
-/// The rotations for a transform of `4 * QUARTER` samples.
-struct Twiddles<const QUARTER: usize> {
-    first: [[f32; QUARTER]; 6],
-    /// The second pass uses every fourth one, four times.
-    second: [[f32; QUARTER]; 6],
+/// What a transform of one length needs.
+#[derive(Debug)]
+pub(crate) struct Plan {
+    len: usize,
+    /// The rotations of the first pass and then the second, six parts each. A
+    /// part has `len / 4` numbers.
+    first_two: [[f32; LONGEST]; 3],
+    /// All `len` rotations, for the other passes.
+    cos: [f32; LONGEST],
+    sin: [f32; LONGEST],
+    /// The sizes of the butterflies in the other passes, and then ones.
+    sizes: [usize; 8],
 }
 
-impl<const QUARTER: usize> Twiddles<QUARTER> {
-    const fn new() -> Self {
-        let mut new = Self {
-            first: [[0.0; QUARTER]; 6],
-            second: [[0.0; QUARTER]; 6],
-        };
+impl Plan {
+    /// `len` must be 16 times any product of 2, 3, 5 and 7.
+    pub(crate) const fn new(len: usize) -> Self {
+        assert!(
+            len.is_multiple_of(16) && len <= LONGEST,
+            "unsupported transform length"
+        );
+        let (mut cos, mut sin) = ([0.0; LONGEST], [0.0; LONGEST]);
         let mut i = 0;
-        while i < 3 * QUARTER {
-            let (rotation, k) = (i / QUARTER, i % QUARTER);
-            let half_turns = ((rotation + 1) * k) as f64 / (2 * QUARTER) as f64;
-            new.first[2 * rotation][k] = cos_pi(half_turns) as f32;
-            new.first[2 * rotation + 1][k] = -sin_pi(half_turns) as f32;
+        while i < len {
+            cos[i] = cos_pi(2.0 * i as f64 / len as f64) as f32;
             i += 1;
         }
+        // The negative sine is the cosine a quarter turn later.
         let mut i = 0;
-        while i < 6 * QUARTER {
-            let (part, k) = (i / QUARTER, i % QUARTER);
-            new.second[part][k] = new.first[part][k / 4 * 4];
+        while i < len {
+            sin[i] = cos[(i + len / 4) % len];
             i += 1;
         }
-        new
-    }
-}
 
-/// The rotations for the first and second pass of a transform of `len`.
-#[inline(always)]
-fn twiddles(len: usize) -> [Rotations<'static>; 2] {
-    if len == LARGE {
-        [
-            slices(&LARGE_TWIDDLES.first),
-            slices(&LARGE_TWIDDLES.second),
-        ]
-    } else {
-        [
-            slices(&SMALL_TWIDDLES.first),
-            slices(&SMALL_TWIDDLES.second),
-        ]
-    }
-}
+        let mut first_two = [[0.0; LONGEST]; 3];
+        let part = len / 4;
+        let mut i = 0;
+        while i < 3 * part {
+            let (rotation, k) = (i / part, i % part);
+            // The second pass uses every fourth one, four times.
+            let (first, second) = ((rotation + 1) * k, (rotation + 1) * (k / 4 * 4));
+            let mut at = 2 * rotation * part + k;
+            first_two[at / LONGEST][at % LONGEST] = cos[first];
+            at += part;
+            first_two[at / LONGEST][at % LONGEST] = sin[first];
+            at += 5 * part;
+            first_two[at / LONGEST][at % LONGEST] = cos[second];
+            at += part;
+            first_two[at / LONGEST][at % LONGEST] = sin[second];
+            i += 1;
+        }
 
-#[inline(always)]
-fn slices<const QUARTER: usize>(rotations: &[[f32; QUARTER]; 6]) -> Rotations<'_> {
-    let [a, b, c, d, e, f] = rotations;
-    [a, b, c, d, e, f]
+        let (mut sizes, mut count) = ([1; 8], 0);
+        let mut left = len / 16;
+        while left > 1 {
+            let size = if left.is_multiple_of(4) {
+                4
+            } else if left.is_multiple_of(2) {
+                2
+            } else if left.is_multiple_of(3) {
+                3
+            } else if left.is_multiple_of(5) {
+                5
+            } else {
+                7
+            };
+            assert!(
+                left.is_multiple_of(size),
+                "transforms only work for products of 2, 3, 5 and 7"
+            );
+            sizes[count] = size;
+            count += 1;
+            left /= size;
+        }
+        Self {
+            len,
+            first_two,
+            cos,
+            sin,
+            sizes,
+        }
+    }
+
+    /// The rotations of one butterfly in the other passes.
+    #[inline(always)]
+    fn turns<const SIZE: usize>(&self, start: usize) -> [[f32; SIZE]; 2] {
+        let (mut cos, mut sin) = ([0.0; SIZE], [0.0; SIZE]);
+        for k in 0..SIZE {
+            (cos[k], sin[k]) = (self.cos[k * start], self.sin[k * start]);
+        }
+        [cos, sin]
+    }
+
+    /// The rotations of the first pass (0) or the second (1).
+    #[inline(always)]
+    fn rotations(&self, pass: usize) -> Rotations<'_> {
+        let part = self.len / 4;
+        let all = &self.first_two.as_flattened()[6 * part * pass..][..6 * part];
+        let (a, rest) = all.split_at(part);
+        let (b, rest) = rest.split_at(part);
+        let (c, rest) = rest.split_at(part);
+        let (d, rest) = rest.split_at(part);
+        let (e, f) = rest.split_at(part);
+        [a, b, c, d, e, f]
+    }
 }
 
 /// From samples to frequencies, in the order of [`position`].
 ///
-/// `len` is [`LARGE`] or [`SMALL`]. Starts with `input`, and overwrites both
-/// buffers. Returns the one with the result first.
-#[inline(always)]
+/// Starts with `input`, and overwrites both buffers. Returns the one with the
+/// result first.
 pub(crate) fn forward<'a>(
-    len: usize,
+    plan: &Plan,
     input: &'a mut Buffer,
     scratch: &'a mut Buffer,
 ) -> [&'a mut Buffer; 2] {
     let (mut from, mut to) = (input, scratch);
-    let twiddles = twiddles(len);
+    spread::<0>(plan, from, to);
+    spread::<1>(plan, to, from);
 
-    for rotations in twiddles {
-        let (re, im) = (quarters(&from.re, len), quarters(&from.im, len));
-        let (to_re, _) = to.re[..len].as_chunks_mut();
-        let (to_im, _) = to.im[..len].as_chunks_mut();
-        spread(re, im, rotations, to_re, to_im);
-        (from, to) = (to, from);
-    }
-
-    // Each pass splits every group in four. `size` is a quarter of the result.
-    let mut size = 16;
-    while 4 * size <= len {
-        let (re, im) = (quarters(&from.re, len), quarters(&from.im, len));
-        for start in (0..len / 4).step_by(size) {
-            let [re0, re1, re2, re3] = quarters_mut(&mut to.re[4 * start..], 4 * size);
-            let [im0, im1, im2, im3] = quarters_mut(&mut to.im[4 * start..], 4 * size);
-            group::<false>(
-                [
-                    &re[0][start..][..size],
-                    &re[1][start..][..size],
-                    &re[2][start..][..size],
-                    &re[3][start..][..size],
-                ],
-                [
-                    &im[0][start..][..size],
-                    &im[1][start..][..size],
-                    &im[2][start..][..size],
-                    &im[3][start..][..size],
-                ],
-                rotations_at(twiddles[0], start),
-                re0,
-                re1,
-                re2,
-                re3,
-                im0,
-                im1,
-                im2,
-                im3,
-            );
+    // The frequencies that are finished so far.
+    let mut done = 16;
+    for size in plan.sizes {
+        match size {
+            2 => split::<2>(plan, done, from, to),
+            3 => split::<3>(plan, done, from, to),
+            4 => split::<4>(plan, done, from, to),
+            5 => split::<5>(plan, done, from, to),
+            7 => split::<7>(plan, done, from, to),
+            _ => break,
         }
         (from, to) = (to, from);
-        size *= 4;
-    }
-
-    if size < len {
-        halves(&from.re[..len], &mut to.re[..len]);
-        halves(&from.im[..len], &mut to.im[..len]);
-        (from, to) = (to, from);
+        done *= size;
     }
     [from, to]
 }
 
-/// From frequencies back to samples, times `len`. The mirror image of
+/// From frequencies back to samples, times the length. The mirror image of
 /// [`forward`].
-#[inline(always)]
+///
+/// The real and imaginary parts have to be swapped, and so are the ones that it
+/// returns. That way, it can use the same butterflies as [`forward`].
 pub(crate) fn inverse<'a>(
-    len: usize,
+    plan: &Plan,
     input: &'a mut Buffer,
     scratch: &'a mut Buffer,
 ) -> [&'a mut Buffer; 2] {
     let (mut from, mut to) = (input, scratch);
-    let twiddles = twiddles(len);
 
-    let mut size = 4_usize.pow(len.ilog2() / 2);
-    if size < len {
-        halves(&from.re[..len], &mut to.re[..len]);
-        halves(&from.im[..len], &mut to.im[..len]);
-        (from, to) = (to, from);
-    }
-
-    while size > 16 {
-        size /= 4;
-        let [re0, re1, re2, re3] = quarters_mut(&mut to.re, len);
-        let [im0, im1, im2, im3] = quarters_mut(&mut to.im, len);
-        for start in (0..len / 4).step_by(size) {
-            let range = start..start + size;
-            group::<true>(
-                quarters(&from.re[4 * start..], 4 * size),
-                quarters(&from.im[4 * start..], 4 * size),
-                rotations_at(twiddles[0], start),
-                &mut re0[range.clone()],
-                &mut re1[range.clone()],
-                &mut re2[range.clone()],
-                &mut re3[range.clone()],
-                &mut im0[range.clone()],
-                &mut im1[range.clone()],
-                &mut im2[range.clone()],
-                &mut im3[range],
-            );
+    let mut done = plan.len;
+    for size in plan.sizes.into_iter().rev() {
+        done /= size;
+        match size {
+            2 => join::<2>(plan, done, from, to),
+            3 => join::<3>(plan, done, from, to),
+            4 => join::<4>(plan, done, from, to),
+            5 => join::<5>(plan, done, from, to),
+            7 => join::<7>(plan, done, from, to),
+            _ => continue,
         }
         (from, to) = (to, from);
     }
 
-    for rotations in [twiddles[1], twiddles[0]] {
-        let [re0, re1, re2, re3] = quarters_mut(&mut to.re, len);
-        let [im0, im1, im2, im3] = quarters_mut(&mut to.im, len);
-        let (re, _) = from.re[..len].as_chunks();
-        let (im, _) = from.im[..len].as_chunks();
-        gather(re, im, rotations, re0, re1, re2, re3, im0, im1, im2, im3);
-        (from, to) = (to, from);
-    }
+    gather::<1>(plan, from, to);
+    gather::<0>(plan, to, from);
     [from, to]
 }
 
-// The loops. LLVM only vectorizes them if it knows that no output overlaps
+for_this_cpu! {
+    /// The first (0) or second (1) pass of [`forward`].
+    fn spread<const PASS>(plan: &Plan, from: &Buffer, to: &mut Buffer) = spread_generic;
+}
+
+#[inline(always)]
+fn spread_generic<const PASS: usize>(plan: &Plan, from: &Buffer, to: &mut Buffer) {
+    let len = plan.len;
+    let (re, im) = (quarters(&from.re[..len]), quarters(&from.im[..len]));
+    let (to_re, _) = to.re[..len].as_chunks_mut();
+    let (to_im, _) = to.im[..len].as_chunks_mut();
+    spread_loop(re, im, plan.rotations(PASS), to_re, to_im);
+}
+
+for_this_cpu! {
+    /// The opposite of [`spread`].
+    fn gather<const PASS>(plan: &Plan, from: &Buffer, to: &mut Buffer) = gather_generic;
+}
+
+#[inline(always)]
+fn gather_generic<const PASS: usize>(plan: &Plan, from: &Buffer, to: &mut Buffer) {
+    let len = plan.len;
+    let [re0, re1, re2, re3] = quarters_mut(&mut to.re[..len]);
+    let [im0, im1, im2, im3] = quarters_mut(&mut to.im[..len]);
+    let (re, _) = from.re[..len].as_chunks();
+    let (im, _) = from.im[..len].as_chunks();
+    let rotations = plan.rotations(PASS);
+    gather_loop(re, im, rotations, re0, re1, re2, re3, im0, im1, im2, im3);
+}
+
+for_this_cpu! {
+    /// Another pass of [`forward`], with butterflies of `SIZE`.
+    fn split<const SIZE>(plan: &Plan, done: usize, from: &Buffer, to: &mut Buffer) = split_generic;
+}
+
+#[inline(always)]
+fn split_generic<const SIZE: usize>(plan: &Plan, done: usize, from: &Buffer, to: &mut Buffer) {
+    let part = plan.len / SIZE;
+    for start in (0..part).step_by(done) {
+        let rotations = plan.turns::<SIZE>(start);
+        for i in (0..done).step_by(LANES) {
+            let (re, im) = load::<SIZE>(from, start + i, part);
+            let (mut to_re, mut to_im) = ([[0.0; LANES]; SIZE], [[0.0; LANES]; SIZE]);
+            for lane in 0..LANES {
+                let (re, im) = butterfly(at_lane(&re, lane), at_lane(&im, lane));
+                let (re, im) = rotate_all(re, im, rotations);
+                for k in 0..SIZE {
+                    (to_re[k][lane], to_im[k][lane]) = (re[k], im[k]);
+                }
+            }
+            store(to, SIZE * start + i, done, &to_re, &to_im);
+        }
+    }
+}
+
+for_this_cpu! {
+    /// The opposite of [`split`].
+    fn join<const SIZE>(plan: &Plan, done: usize, from: &Buffer, to: &mut Buffer) = join_generic;
+}
+
+#[inline(always)]
+fn join_generic<const SIZE: usize>(plan: &Plan, done: usize, from: &Buffer, to: &mut Buffer) {
+    let part = plan.len / SIZE;
+    for start in (0..part).step_by(done) {
+        let rotations = plan.turns::<SIZE>(start);
+        for i in (0..done).step_by(LANES) {
+            let (re, im) = load::<SIZE>(from, SIZE * start + i, done);
+            let (mut to_re, mut to_im) = ([[0.0; LANES]; SIZE], [[0.0; LANES]; SIZE]);
+            for lane in 0..LANES {
+                let (re, im) = rotate_all(at_lane(&re, lane), at_lane(&im, lane), rotations);
+                let (re, im) = butterfly(re, im);
+                for k in 0..SIZE {
+                    (to_re[k][lane], to_im[k][lane]) = (re[k], im[k]);
+                }
+            }
+            store(to, start + i, part, &to_re, &to_im);
+        }
+    }
+}
+
+// The loops of the first two passes. LLVM only vectorizes them if it knows that no output overlaps
 // anything else. It knows that for `&mut` parameters, but not for `&mut`s in an
 // array. That is why the outputs are all separate.
 //
@@ -227,7 +312,7 @@ pub(crate) fn inverse<'a>(
 
 /// Butterflies that read four quarters and write groups of four.
 #[inline(always)]
-fn spread(
+fn spread_loop(
     re: [&[f32]; 4],
     im: [&[f32]; 4],
     rotations: Rotations<'_>,
@@ -244,18 +329,16 @@ fn spread(
     let (r0, r1, r2) = (&r0[..len], &r1[..len], &r2[..len]);
     let (r3, r4, r5) = (&r3[..len], &r4[..len], &r5[..len]);
     for i in 0..len {
-        (to_re[i], to_im[i]) = butterfly(
-            [a0[i], a1[i], a2[i], a3[i]],
-            [b0[i], b1[i], b2[i], b3[i]],
-            [r0[i], r1[i], r2[i], r3[i], r4[i], r5[i]],
-        );
+        let (re, im) = butterfly([a0[i], a1[i], a2[i], a3[i]], [b0[i], b1[i], b2[i], b3[i]]);
+        let rotations = [[1.0, r0[i], r2[i], r4[i]], [0.0, r1[i], r3[i], r5[i]]];
+        (to_re[i], to_im[i]) = rotate_all(re, im, rotations);
     }
 }
 
-/// The opposite of [`spread`].
+/// The opposite of [`spread_loop`].
 #[expect(clippy::too_many_arguments, reason = "explained above")]
 #[inline(always)]
-fn gather(
+fn gather_loop(
     re: &[[f32; 4]],
     im: &[[f32; 4]],
     rotations: Rotations<'_>,
@@ -286,118 +369,87 @@ fn gather(
         &mut im3[..len],
     );
     for i in 0..len {
+        let rotations = [[1.0, r0[i], r2[i], r4[i]], [0.0, r1[i], r3[i], r5[i]]];
+        let (re, im) = rotate_all(re[i], im[i], rotations);
         (
             [re0[i], re1[i], re2[i], re3[i]],
             [im0[i], im1[i], im2[i], im3[i]],
-        ) = inverse_butterfly(re[i], im[i], [r0[i], r1[i], r2[i], r3[i], r4[i], r5[i]]);
+        ) = butterfly(re, im);
     }
 }
 
-/// Butterflies that all use the same rotations.
-#[expect(clippy::too_many_arguments, reason = "explained above")]
+/// A transform of `SIZE` numbers.
 #[inline(always)]
-fn group<const INVERSE: bool>(
-    re: [&[f32]; 4],
-    im: [&[f32]; 4],
-    rotations: [f32; 6],
-    re0: &mut [f32],
-    re1: &mut [f32],
-    re2: &mut [f32],
-    re3: &mut [f32],
-    im0: &mut [f32],
-    im1: &mut [f32],
-    im2: &mut [f32],
-    im3: &mut [f32],
-) {
-    let len = re0.len();
-    let [a0, a1, a2, a3] = re;
-    let [b0, b1, b2, b3] = im;
-    let (a0, a1, a2, a3) = (&a0[..len], &a1[..len], &a2[..len], &a3[..len]);
-    let (b0, b1, b2, b3) = (&b0[..len], &b1[..len], &b2[..len], &b3[..len]);
-    let (re1, re2, re3) = (&mut re1[..len], &mut re2[..len], &mut re3[..len]);
-    let (im0, im1, im2, im3) = (
-        &mut im0[..len],
-        &mut im1[..len],
-        &mut im2[..len],
-        &mut im3[..len],
-    );
-    for i in 0..len {
-        let (re, im) = ([a0[i], a1[i], a2[i], a3[i]], [b0[i], b1[i], b2[i], b3[i]]);
-        (
-            [re0[i], re1[i], re2[i], re3[i]],
-            [im0[i], im1[i], im2[i], im3[i]],
-        ) = if INVERSE {
-            inverse_butterfly(re, im, rotations)
-        } else {
-            butterfly(re, im, rotations)
-        };
+fn butterfly<const SIZE: usize>(re: [f32; SIZE], im: [f32; SIZE]) -> ([f32; SIZE], [f32; SIZE]) {
+    let (mut to_re, mut to_im) = ([0.0; SIZE], [0.0; SIZE]);
+    if SIZE == 2 {
+        (to_re[0], to_im[0]) = (re[0] + re[1], im[0] + im[1]);
+        (to_re[1], to_im[1]) = (re[0] - re[1], im[0] - im[1]);
+    } else if SIZE == 4 {
+        let (sum_re, sum_im) = (re[0] + re[2], im[0] + im[2]);
+        let (diff_re, diff_im) = (re[0] - re[2], im[0] - im[2]);
+        let (odd_sum_re, odd_sum_im) = (re[1] + re[3], im[1] + im[3]);
+        let (odd_diff_re, odd_diff_im) = (re[1] - re[3], im[1] - im[3]);
+        // Multiplying by -i swaps the parts and flips one sign.
+        (to_re[0], to_im[0]) = (sum_re + odd_sum_re, sum_im + odd_sum_im);
+        (to_re[1], to_im[1]) = (diff_re + odd_diff_im, diff_im - odd_diff_re);
+        (to_re[2], to_im[2]) = (sum_re - odd_sum_re, sum_im - odd_sum_im);
+        (to_re[3], to_im[3]) = (diff_re - odd_diff_im, diff_im + odd_diff_re);
+    } else {
+        // Numbers at the same distance from both ends are multiplied with the
+        // same cosine and with opposite sines. So add and subtract them first.
+        // The results come in such pairs as well.
+        let turns = const { &Turns::<SIZE>::NEW };
+        (to_re[0], to_im[0]) = (re[0], im[0]);
+        for k in 1..=SIZE / 2 {
+            to_re[0] += re[k] + re[SIZE - k];
+            to_im[0] += im[k] + im[SIZE - k];
+        }
+        for j in 1..=SIZE / 2 {
+            let (mut even_re, mut even_im) = (re[0], im[0]);
+            let (mut odd_re, mut odd_im) = (0.0_f32, 0.0_f32);
+            for k in 1..=SIZE / 2 {
+                let (cos, sin) = turns.0[j * k % SIZE];
+                even_re = even_re.algebraic_add((re[k] + re[SIZE - k]).algebraic_mul(cos));
+                even_im = even_im.algebraic_add((im[k] + im[SIZE - k]).algebraic_mul(cos));
+                odd_re = odd_re.algebraic_sub((im[k] - im[SIZE - k]).algebraic_mul(sin));
+                odd_im = odd_im.algebraic_add((re[k] - re[SIZE - k]).algebraic_mul(sin));
+            }
+            (to_re[j], to_im[j]) = (even_re + odd_re, even_im + odd_im);
+            (to_re[SIZE - j], to_im[SIZE - j]) = (even_re - odd_re, even_im - odd_im);
+        }
     }
+    (to_re, to_im)
 }
 
-/// The last step, if the length isn't a power of four: sums and differences.
+/// The cosine and sine of every turn by `k / SIZE`.
+struct Turns<const SIZE: usize>([(f32, f32); SIZE]);
+
+impl<const SIZE: usize> Turns<SIZE> {
+    const NEW: Self = {
+        let (mut turns, mut k) = ([(0.0, 0.0); SIZE], 0);
+        while k < SIZE {
+            let half_turns = 2.0 * k as f64 / SIZE as f64;
+            turns[k] = (cos_pi(half_turns) as f32, -sin_pi(half_turns) as f32);
+            k += 1;
+        }
+        Self(turns)
+    };
+}
+
+/// Complex multiplication of all but the first number, which never turns.
 #[inline(always)]
-fn halves(from: &[f32], to: &mut [f32]) {
-    let half = to.len() / 2;
-    let (a, b) = from.split_at(half);
-    let (sum, difference) = to.split_at_mut(half);
-    for (((a, b), sum), difference) in a.iter().zip(b).zip(sum).zip(difference) {
-        *sum = a + b;
-        *difference = a - b;
+fn rotate_all<const SIZE: usize>(
+    mut re: [f32; SIZE],
+    mut im: [f32; SIZE],
+    [cos, sin]: [[f32; SIZE]; 2],
+) -> ([f32; SIZE], [f32; SIZE]) {
+    for k in 1..SIZE {
+        (re[k], im[k]) = rotate(re[k], im[k], cos[k], sin[k]);
     }
+    (re, im)
 }
 
-/// A transform of four numbers, and then the rotations.
-#[inline(always)]
-fn butterfly(re: [f32; 4], im: [f32; 4], r: [f32; 6]) -> ([f32; 4], [f32; 4]) {
-    let (sum_re, sum_im) = (re[0] + re[2], im[0] + im[2]);
-    let (diff_re, diff_im) = (re[0] - re[2], im[0] - im[2]);
-    let (odd_sum_re, odd_sum_im) = (re[1] + re[3], im[1] + im[3]);
-    let (odd_diff_re, odd_diff_im) = (re[1] - re[3], im[1] - im[3]);
-
-    // Multiplying by -i swaps the parts and flips one sign.
-    let (re1, im1) = rotate(diff_re + odd_diff_im, diff_im - odd_diff_re, r[0], r[1]);
-    let (re2, im2) = rotate(sum_re - odd_sum_re, sum_im - odd_sum_im, r[2], r[3]);
-    let (re3, im3) = rotate(diff_re - odd_diff_im, diff_im + odd_diff_re, r[4], r[5]);
-    (
-        [sum_re + odd_sum_re, re1, re2, re3],
-        [sum_im + odd_sum_im, im1, im2, im3],
-    )
-}
-
-/// Undoes [`butterfly`], and multiplies by 4.
-#[inline(always)]
-fn inverse_butterfly(re: [f32; 4], im: [f32; 4], r: [f32; 6]) -> ([f32; 4], [f32; 4]) {
-    let (re1, im1) = rotate(re[1], im[1], r[0], -r[1]);
-    let (re2, im2) = rotate(re[2], im[2], r[2], -r[3]);
-    let (re3, im3) = rotate(re[3], im[3], r[4], -r[5]);
-
-    let (sum_re, sum_im) = (re[0] + re2, im[0] + im2);
-    let (diff_re, diff_im) = (re[0] - re2, im[0] - im2);
-    let (odd_sum_re, odd_sum_im) = (re1 + re3, im1 + im3);
-    let (odd_diff_re, odd_diff_im) = (re1 - re3, im1 - im3);
-    (
-        [
-            sum_re + odd_sum_re,
-            diff_re - odd_diff_im,
-            sum_re - odd_sum_re,
-            diff_re + odd_diff_im,
-        ],
-        [
-            sum_im + odd_sum_im,
-            diff_im + odd_diff_re,
-            sum_im - odd_sum_im,
-            diff_im - odd_diff_re,
-        ],
-    )
-}
-
-#[inline(always)]
-fn rotations_at(rotations: Rotations<'_>, i: usize) -> [f32; 6] {
-    let [a, b, c, d, e, f] = rotations;
-    [a[i], b[i], c[i], d[i], e[i], f[i]]
-}
-
-/// Complex multiplication.
 #[inline(always)]
 fn rotate(re: f32, im: f32, cos: f32, sin: f32) -> (f32, f32) {
     (
@@ -406,58 +458,88 @@ fn rotate(re: f32, im: f32, cos: f32, sin: f32) -> (f32, f32) {
     )
 }
 
+/// How many butterflies to do at once, after the first two passes.
+const LANES: usize = 8;
+
 #[inline(always)]
-fn quarters(all: &[f32], len: usize) -> [&[f32]; 4] {
-    let (a, rest) = all[..len].split_at(len / 4);
+fn at_lane<const SIZE: usize>(all: &[[f32; LANES]; SIZE], lane: usize) -> [f32; SIZE] {
+    let mut one = [0.0; SIZE];
+    for k in 0..SIZE {
+        one[k] = all[k][lane];
+    }
+    one
+}
+
+#[inline(always)]
+fn load<const SIZE: usize>(
+    from: &Buffer,
+    start: usize,
+    step: usize,
+) -> ([[f32; LANES]; SIZE], [[f32; LANES]; SIZE]) {
+    let (mut re, mut im) = ([[0.0; LANES]; SIZE], [[0.0; LANES]; SIZE]);
+    for k in 0..SIZE {
+        re[k].copy_from_slice(&from.re[start + k * step..][..LANES]);
+        im[k].copy_from_slice(&from.im[start + k * step..][..LANES]);
+    }
+    (re, im)
+}
+
+#[inline(always)]
+fn store<const SIZE: usize>(
+    to: &mut Buffer,
+    start: usize,
+    step: usize,
+    re: &[[f32; LANES]; SIZE],
+    im: &[[f32; LANES]; SIZE],
+) {
+    for k in 0..SIZE {
+        to.re[start + k * step..][..LANES].copy_from_slice(&re[k]);
+        to.im[start + k * step..][..LANES].copy_from_slice(&im[k]);
+    }
+}
+
+#[inline(always)]
+fn quarters(all: &[f32]) -> [&[f32]; 4] {
+    let len = all.len();
+    let (a, rest) = all.split_at(len / 4);
     let (b, rest) = rest.split_at(len / 4);
     let (c, d) = rest.split_at(len / 4);
     [a, b, c, d]
 }
 
 #[inline(always)]
-fn quarters_mut(all: &mut [f32], len: usize) -> [&mut [f32]; 4] {
-    let (a, rest) = all[..len].split_at_mut(len / 4);
+fn quarters_mut(all: &mut [f32]) -> [&mut [f32]; 4] {
+    let len = all.len();
+    let (a, rest) = all.split_at_mut(len / 4);
     let (b, rest) = rest.split_at_mut(len / 4);
     let (c, d) = rest.split_at_mut(len / 4);
     [a, b, c, d]
 }
 
-/// The spectrum of something symmetric around 0, in `f64` and slowly.
+/// The frequencies of something symmetric around 0, in `f64` and slowly.
 ///
 /// `half[i]` is the value at both `i` and `-i`. The result is real and symmetric
 /// as well. For building tables at compile time.
-pub(crate) const fn symmetric_spectrum(half: &[f64; LARGE / 2]) -> [f64; LARGE] {
-    // Both `i` and `-i`, with every index's bits in reverse.
-    let bits = LARGE.ilog2();
-    let (mut re, mut im) = ([0.0; LARGE], [0.0; LARGE]);
-    let mut i = 0;
-    while i < LARGE / 2 {
-        re[i.reverse_bits() >> (usize::BITS - bits)] = half[i];
-        re[((LARGE - i) % LARGE).reverse_bits() >> (usize::BITS - bits)] = half[i];
-        i += 1;
-    }
-
-    // The textbook version, with butterflies of two.
-    let mut size = 1;
-    while size < LARGE {
-        let mut k = 0;
-        while k < size {
-            let half_turns = k as f64 / size as f64;
-            let (cos, sin) = (cos_pi(half_turns), -sin_pi(half_turns));
-            let mut a = k;
-            while a < LARGE {
-                let b = a + size;
-                let (rotated_re, rotated_im) =
-                    (re[b] * cos - im[b] * sin, re[b] * sin + im[b] * cos);
-                (re[b], im[b]) = (re[a] - rotated_re, im[a] - rotated_im);
-                (re[a], im[a]) = (re[a] + rotated_re, im[a] + rotated_im);
-                a += 2 * size;
-            }
-            k += 1;
+pub(crate) const fn symmetric_spectrum(half: &[f64], len: usize) -> [f64; LONGEST] {
+    let mut spectrum = [0.0; LONGEST];
+    let mut frequency = 0;
+    while frequency <= len / 2 {
+        // `half[0] + 2 * half[1] * cos(x) + 2 * half[2] * cos(2 * x) + ...`, with
+        // Clenshaw's method. It only needs one cosine, which keeps the build fast.
+        // https://en.wikipedia.org/wiki/Clenshaw_algorithm
+        let twice_cos = 2.0 * cos_pi(2.0 * frequency as f64 / len as f64);
+        let (mut last, mut before) = (0.0, 0.0);
+        let mut i = half.len() - 1;
+        while i > 0 {
+            (last, before) = (half[i] + twice_cos * last - before, last);
+            i -= 1;
         }
-        size *= 2;
+        let sum = half[0] + twice_cos * last - 2.0 * before;
+        spectrum[frequency] = sum;
+        spectrum[(len - frequency) % len] = sum;
+        frequency += 1;
     }
-    re
+    spectrum
 }
 
 #[cfg(test)]
@@ -468,68 +550,78 @@ mod tests {
     /// Some samples without any pattern.
     fn samples() -> Box<Buffer> {
         let mut buffer = Box::new(Buffer::ZERO);
-        for i in 0..LARGE {
+        for i in 0..LONGEST {
             buffer.re[i] = ((i * i * 7 + i * 13) % 101) as f32 / 101.0 - 0.5;
             buffer.im[i] = ((i * i * 3 + i * 29) % 103) as f32 / 103.0 - 0.5;
         }
         buffer
     }
 
-    #[test]
-    fn forward_matches_the_definition() {
-        for len in [SMALL, LARGE] {
-            let input = samples();
-            let (mut a, mut b) = (input.clone(), Box::new(Buffer::ZERO));
-            let [result, _] = forward(len, &mut a, &mut b);
+    fn check(len: usize) {
+        let plan = Box::new(Plan::new(len));
+        let input = samples();
+        let (mut a, mut b) = (input.clone(), Box::new(Buffer::ZERO));
+        let [result, scratch] = forward(&plan, &mut a, &mut b);
 
-            let turn: Vec<(f64, f64)> = (0..len)
-                .map(|i| (-2.0 * PI * i as f64 / len as f64).sin_cos())
-                .collect();
-            for frequency in (0..len).step_by(7) {
-                let (mut re, mut im) = (0.0, 0.0);
-                for i in 0..len {
-                    let (sin, cos) = turn[frequency * i % len];
-                    let (x, y) = (f64::from(input.re[i]), f64::from(input.im[i]));
-                    re += x * cos - y * sin;
-                    im += x * sin + y * cos;
-                }
-                let at = position(frequency);
-                assert!(
-                    (f64::from(result.re[at]) - re).abs() < 1e-4,
-                    "{len}: {frequency}"
-                );
-                assert!(
-                    (f64::from(result.im[at]) - im).abs() < 1e-4,
-                    "{len}: {frequency}"
-                );
+        let turn: Vec<(f64, f64)> = (0..len)
+            .map(|i| (-2.0 * PI * i as f64 / len as f64).sin_cos())
+            .collect();
+        for frequency in (0..len).step_by(11) {
+            let (mut re, mut im) = (0.0, 0.0);
+            for i in 0..len {
+                let (sin, cos) = turn[frequency * i % len];
+                let (x, y) = (f64::from(input.re[i]), f64::from(input.im[i]));
+                re += x * cos - y * sin;
+                im += x * sin + y * cos;
             }
+            let at = position(frequency);
+            assert!(
+                (f64::from(result.re[at]) - re).abs() < 1e-4,
+                "{len}: {frequency}"
+            );
+            assert!(
+                (f64::from(result.im[at]) - im).abs() < 1e-4,
+                "{len}: {frequency}"
+            );
+        }
+
+        core::mem::swap(&mut result.re, &mut result.im);
+        let [result, _] = inverse(&plan, result, scratch);
+        for i in 0..len {
+            assert!(
+                (result.im[i] / len as f32 - input.re[i]).abs() < 1e-6,
+                "{len}: {i}"
+            );
+            assert!(
+                (result.re[i] / len as f32 - input.im[i]).abs() < 1e-6,
+                "{len}: {i}"
+            );
         }
     }
 
     #[test]
-    fn inverse_undoes_forward() {
-        for len in [SMALL, LARGE] {
-            let input = samples();
-            let (mut a, mut b) = (input.clone(), Box::new(Buffer::ZERO));
-            let [a, b] = forward(len, &mut a, &mut b);
-            let [result, _] = inverse(len, a, b);
-            for i in 0..len {
-                assert!((result.re[i] / len as f32 - input.re[i]).abs() < 1e-6);
-                assert!((result.im[i] / len as f32 - input.im[i]).abs() < 1e-6);
-            }
-        }
+    fn transforms_match_the_definition_and_undo_each_other() {
+        check(16);
+        check(32); // 2
+        check(48); // 3
+        check(64); // 4
+        check(80); // 5
+        check(112); // 7
+        check(256);
+        check(1024);
+        check(2048);
+        check(2352);
+        check(2560);
     }
 
     #[test]
     fn symmetric_spectrum_matches_the_definition() {
-        let mut half = [0.0; LARGE / 2];
-        for (i, value) in half.iter_mut().enumerate().take(50) {
-            *value = 1.0 / (i + 1) as f64;
-        }
-        let spectrum = symmetric_spectrum(&half);
-        for frequency in (0..LARGE).step_by(5) {
+        const LEN: usize = 336;
+        let half: Vec<f64> = (0..50).map(|i| 1.0 / f64::from(i + 1)).collect();
+        let spectrum = symmetric_spectrum(&half, LEN);
+        for frequency in (0..LEN).step_by(5) {
             let expected: f64 = (1..50)
-                .map(|i| 2.0 * half[i] * (2.0 * PI * (i * frequency) as f64 / LARGE as f64).cos())
+                .map(|i| 2.0 * half[i] * (2.0 * PI * (i * frequency) as f64 / LEN as f64).cos())
                 .sum();
             assert!((spectrum[frequency] - half[0] - expected).abs() < 1e-11);
         }
