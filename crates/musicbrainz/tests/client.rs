@@ -20,6 +20,7 @@ const GROUP: &str = "99999999-0000-4000-8000-000000000000";
 /// Something that MusicBrainz could do.
 enum Reply {
     Status(u16, Value),
+    NoConnection,
     LostConnection,
     Nothing,
 }
@@ -46,7 +47,8 @@ impl BlockingTransport for FakeWeb {
                 Headers::new(),
                 body.to_string().into_bytes(),
             )),
-            Reply::LostConnection => Err(TransportError::new(TransportErrorKind::Connect, None)),
+            Reply::NoConnection => Err(TransportError::new(TransportErrorKind::Connect, None)),
+            Reply::LostConnection => Err(TransportError::new(TransportErrorKind::Io, None)),
             Reply::Nothing => {
                 thread::sleep(Duration::from_secs(60));
                 unreachable!("nobody waits this long")
@@ -291,8 +293,8 @@ fn searches_by_length() {
 fn does_not_remember_problems() {
     let cancel = AtomicBool::new(false);
     let busy = || Reply::Status(503, json!({"error": "busy"}));
-    let lost = || Reply::LostConnection;
-    let replies = [busy(), busy(), busy(), lost(), lost(), lost()];
+    let offline = || Reply::NoConnection;
+    let replies = [busy(), busy(), busy(), offline(), offline(), offline()];
     let strange = [ok(json!({"error": "?"})), ok(json!("hello"))];
     let (_, api) = web(replies.into_iter().chain(strange).chain([ok(souvlaki(1))]));
     let client = client(api, &cancel);
@@ -302,6 +304,17 @@ fn does_not_remember_problems() {
     assert!(matches!(ask(), Err(Error::Unexpected(_))));
     assert!(matches!(ask(), Err(Error::Unexpected(_))));
     assert!(ask().unwrap().is_some());
+}
+
+#[test]
+fn tries_again_when_the_connection_is_lost() {
+    let cancel = AtomicBool::new(false);
+    let lost = || Reply::LostConnection;
+    let (_, api) = web([lost(), lost(), ok(souvlaki(1)), lost(), lost(), lost()]);
+    let client = client(api, &cancel);
+    let ask = |number| client.release(id(number).parse().unwrap());
+    assert!(ask(1).unwrap().is_some());
+    assert!(matches!(ask(2), Err(Error::Failed(_))));
 }
 
 #[test]

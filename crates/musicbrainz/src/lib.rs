@@ -19,7 +19,7 @@ use musicbrainz_api::model;
 use musicbrainz_api::query::{
     Browse, DiscLookup, Limit, Lookup, ReleaseBrowseInc, ReleaseInc, Search,
 };
-use musicbrainz_api::transport::BlockingTransport;
+use musicbrainz_api::transport::{BlockingTransport, TransportErrorKind};
 use recension_match::Release;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,10 @@ const KEEP_SEARCHES: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// Releases rarely change.
 const KEEP_RELEASES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// How often to ask again after a connection broke in the middle. `musicbrainz_api`
+/// only does that if there was no connection at all.
+const LOST_CONNECTIONS: u32 = 2;
 
 /// Why there is no answer. None of these mean that nothing was found.
 #[derive(Debug, thiserror::Error)]
@@ -238,7 +242,7 @@ impl<T: BlockingTransport + 'static> Client<'_, T> {
     }
 
     /// Asks on another thread, because it can take minutes and there's no way to
-    /// interrupt it. If someone does, that thread ends on its own.
+    /// interrupt it. If someone wants to stop, that thread ends on its own.
     fn fetch<E>(&self, endpoint: E) -> Result<E::Output, Error>
     where
         E: Endpoint + Send + 'static,
@@ -246,7 +250,20 @@ impl<T: BlockingTransport + 'static> Client<'_, T> {
     {
         let (sender, receiver) = mpsc::channel();
         let api = self.api.clone();
-        thread::spawn(move || sender.send(api.execute(&endpoint)));
+        thread::spawn(move || {
+            let mut result = api.execute(&endpoint);
+            for _ in 0..LOST_CONNECTIONS {
+                match &result {
+                    Err(musicbrainz_api::Error::Transport(error))
+                        if error.kind() == TransportErrorKind::Io =>
+                    {
+                        result = api.execute(&endpoint);
+                    }
+                    _ => break,
+                }
+            }
+            sender.send(result)
+        });
         loop {
             if self.cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
