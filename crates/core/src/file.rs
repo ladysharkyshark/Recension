@@ -1,4 +1,4 @@
-//! What kind of file something is, judging only by its name.
+//! What we can tell about a file without reading it.
 
 use std::path::Path;
 
@@ -46,6 +46,27 @@ impl FileKind {
             _ => Self::Other,
         }
     }
+}
+
+/// What tells us that a file has changed, without reading it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Stamp {
+    /// In bytes.
+    pub size: u64,
+    /// When the content last changed, in nanoseconds since 1970. Programs can
+    /// set this to anything.
+    pub modified: i64,
+    /// When anything about the file last changed. Programs can't fake this one.
+    pub changed: i64,
+}
+
+impl Stamp {
+    /// Differs from every real file, so the next scan will read it again.
+    pub const UNKNOWN: Self = Self {
+        size: 0,
+        modified: 0,
+        changed: 0,
+    };
 }
 
 /// Whether `path` is an image that players will use as an album's cover.
