@@ -131,7 +131,8 @@ pub fn scan<F: Files>(
     let is_cancelled = || cancel.load(Ordering::Relaxed);
     let mut summary = Summary::default();
 
-    let Some(found) = list(files, &mut summary, &mut report, is_cancelled)? else {
+    let found = list(files, &mut summary, &mut report, cancel).map_err(Error::NoLibrary)?;
+    let Some(found) = found else {
         summary.cancelled = true;
         return Ok(summary);
     };
@@ -192,22 +193,25 @@ pub fn scan<F: Files>(
 }
 
 /// Finds all files, folder by folder. Returns `None` if cancelled.
-fn list<F: Files>(
+///
+/// This skips the trash, which some disks have in their top folder. An error means
+/// that not even the first folder can be read.
+pub(crate) fn list<F: Files>(
     files: &F,
     summary: &mut Summary,
     report: &mut impl FnMut(Event),
-    is_cancelled: impl Fn() -> bool,
-) -> Result<Option<Vec<(PathBuf, Stamp)>>, Error> {
+    cancel: &AtomicBool,
+) -> io::Result<Option<Vec<(PathBuf, Stamp)>>> {
     let mut found = Vec::new();
     // The next folder to list is the last one.
     let mut folders = vec![PathBuf::new()];
     while let Some(folder) = folders.pop() {
-        if is_cancelled() {
+        if cancel.load(Ordering::Relaxed) {
             return Ok(None);
         }
         let mut items = match files.list(&folder) {
             Ok(items) => items,
-            Err(error) if folder.as_os_str().is_empty() => return Err(Error::NoLibrary(error)),
+            Err(error) if folder.as_os_str().is_empty() => return Err(error),
             Err(error) => {
                 summary.unreadable_folders.push((folder, error.to_string()));
                 continue;
@@ -217,6 +221,10 @@ fn list<F: Files>(
 
         let first_subfolder = folders.len();
         for Item { name, kind } in items {
+            // Called `.Trash` or something like `.Trash-1000`.
+            if name.as_encoded_bytes().starts_with(b".Trash") && kind == ItemKind::Folder {
+                continue;
+            }
             let path = folder.join(name);
             match kind {
                 ItemKind::File(stamp) => found.push((path, stamp)),

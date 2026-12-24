@@ -2,10 +2,11 @@
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use recension_core::library::Unreadable;
+use recension_core::lossy::{Fingerprint, Made, Method, Origin};
 use recension_core::tags::{Entry, Tags};
 use recension_core::track::{Audio, Codec, Track};
 use recension_index::{Content, Index, Record, Stamp};
@@ -119,4 +120,41 @@ fn saving_replaces_and_forgetting_removes() {
     let everything = index.load().unwrap();
     assert!(everything.tracks.is_empty());
     assert_eq!(everything.other_files, [Path::new("b.txt")]);
+}
+
+#[test]
+fn remembers_the_lossy_copy() {
+    let made = |method, version| Made {
+        origin: Origin {
+            source: OsStr::from_bytes(b"not \xff text").into(),
+            method,
+            version: Fingerprint([version; 16]),
+            identity: Fingerprint([200; 16]),
+        },
+        stamp: Stamp {
+            size: 1,
+            modified: -2,
+            changed: 3,
+        },
+    };
+    let song = |version| (PathBuf::from("a.opus"), made(Method::Opus, version));
+    let cover = (PathBuf::from("cover.avif"), made(Method::Avif, 1));
+    let copy = (PathBuf::from("b.mp3"), made(Method::Copy, 1));
+
+    let mut index = Index::in_memory().unwrap();
+    let before = [song(1), cover.clone(), copy.clone()];
+    index.announce(&before).unwrap();
+    assert!(index.made().unwrap().is_empty());
+    assert_eq!(index.pending().unwrap(), before.clone().into());
+    index.settle(&before, &[]).unwrap();
+    assert_eq!(index.made().unwrap(), before.into());
+    assert!(index.pending().unwrap().is_empty());
+
+    // Until it's settled, both are there.
+    index.announce(&[song(2)]).unwrap();
+    assert_eq!(index.made().unwrap()[Path::new("a.opus")], song(1).1);
+    assert_eq!(index.pending().unwrap(), [song(2)].into());
+    index.settle(&[song(2)], &[cover.0]).unwrap();
+    assert_eq!(index.made().unwrap(), [song(2), copy].into());
+    assert!(index.pending().unwrap().is_empty());
 }

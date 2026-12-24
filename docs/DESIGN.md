@@ -144,15 +144,21 @@ For other files it is the size and both times.
 - Encode to a temporary name in the destination, then rename.
 - Encode in parallel, but let only one thread use the HDD, which holds both the
   library and the copy.
-- Record each file as it finishes; interrupting loses only files in progress.
+- Before renaming, record what goes where. After an interruption, that tells our
+  finished files from someone else's. Interrupting loses only files in progress.
+- Check each file again right before changing it. Skip it if it's not as planned.
+- If anything has failed, trash the outdated encoded files instead of deleting them.
+  One of them may be all that's left of a song that got renamed and damaged.
 - Nothing is taken over from `tb`. The first run makes everything.
 - Rename instead of re-encoding when a source only moved.
 - If several files would get the same name, skip all of them and say so. Compare
   without case, like Android does.
 - Refuse to run if the source is missing or empty.
 - Remove nothing that belongs to a folder or song that can't be read.
-- Ask again before removing more than a tenth of the files in the destination.
+- Ask before running a plan, and ask again before removing more than a tenth of the files in the destination.
 - If the trash doesn't work, leave the file where it is.
+- The folder must exist. Creating it could fill the wrong disk while the right one
+  isn't mounted.
 
 Songs without a cover in their folder keep their embedded cover at full size.
 Otherwise it's at most 500 pixels wide or high.
@@ -168,13 +174,13 @@ against AccurateRip.
 
 | Job | Library | Candidate crate |
 |---|---|---|
-| FLAC, both encoding and decoding | libFLAC | `flac-bound` or `libflac-sys` |
+| FLAC, both encoding and decoding | libFLAC | `libflac-sys` |
 | Opus | libopusenc | `opusenc` |
-| AVIF | libavif | `libavif` |
-| ALAC decoding | | `symphonia` |
+| AVIF | libavif | `libavif-sys`, because `libavif` can't set `tune` |
+| ALAC, WAV and AIFF decoding | | `symphonia` |
 | Reflinks | | `reflink-copy` |
 | Resampling | | `sincope`, in this workspace |
-| Trash | freedesktop spec | `trash` is unmaintained (5.4.2 is final); wrap or replace it |
+| Trash | freedesktop spec | our own, because `trash` is unmaintained (5.4.2 is final) |
 
 After each FLAC encode, decode it and compare with the samples given to the encoder.
 

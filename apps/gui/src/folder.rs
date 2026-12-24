@@ -13,6 +13,8 @@ use gpui_kit::{
 };
 
 pub struct FolderField {
+    /// For the IDs of its parts.
+    name: &'static str,
     input: Entity<InputState>,
     pub is_disabled: bool,
     /// What's wrong, for below the box.
@@ -31,7 +33,12 @@ pub enum Chosen {
 impl EventEmitter<Chosen> for FolderField {}
 
 impl FolderField {
-    pub fn new(path: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        name: &'static str,
+        path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(path));
         let subscription = cx.subscribe(&input, |this, _, event, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
@@ -39,6 +46,7 @@ impl FolderField {
             }
         });
         Self {
+            name,
             input,
             is_disabled: false,
             error: None,
@@ -88,6 +96,7 @@ impl FolderField {
 
 impl Render for FolderField {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = self.name;
         v_flex()
             .w_full()
             .gap_1()
@@ -98,12 +107,12 @@ impl Render for FolderField {
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(&self.input)
-                                .id("folder")
+                                .id(self.name)
                                 .disabled(self.is_disabled),
                         ),
                     )
                     .child(
-                        Button::new("choose-folder")
+                        Button::new(SharedString::from(format!("choose-{}", self.name)))
                             .icon(IconName::Folder)
                             .label("Choose")
                             .outline()
@@ -113,7 +122,7 @@ impl Render for FolderField {
             )
             .children(self.error.clone().map(|error| {
                 div()
-                    .id("folder-error")
+                    .id(SharedString::from(format!("{}-error", name)))
                     .test_support()
                     .aria_label(error.clone())
                     .text_sm()

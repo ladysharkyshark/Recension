@@ -112,7 +112,7 @@ fn kind(entry: &fs::DirEntry) -> io::Result<Option<ItemKind>> {
     })
 }
 
-fn stamp(metadata: &Metadata) -> Stamp {
+pub(crate) fn stamp(metadata: &Metadata) -> Stamp {
     let time =
         |seconds: i64, nanos: i64| seconds.saturating_mul(1_000_000_000).saturating_add(nanos);
     Stamp {

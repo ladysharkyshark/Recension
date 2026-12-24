@@ -2,7 +2,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::{ActiveTheme, Icon, h_flex};
+use gpui_kit::component::{ActiveTheme, Icon, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{Context, Pixels, Role, TestSupportExt, div, px};
 use recension_engine::core::problem::ProblemKind;
@@ -20,6 +20,7 @@ pub enum Page {
     Albums,
     Tracks,
     ToFix(ProblemKind),
+    LossyCopy,
     Settings,
 }
 
@@ -30,6 +31,7 @@ impl Page {
             Self::Albums => "Albums",
             Self::Tracks => "Tracks",
             Self::ToFix(kind) => title(kind),
+            Self::LossyCopy => "Lossy copy",
             Self::Settings => "Settings",
         }
     }
@@ -47,27 +49,10 @@ impl MainWindow {
             (Page::Tracks, IconName::Music, self.library.tracks().len()),
         ]
         .map(|(page, icon, count)| self.sidebar_item(page, count, cx).icon(icon));
-        // Like the kit's items, which can't be in the footer.
-        let is_open = self.page == Page::Settings;
-        let theme = cx.theme();
-        let (accent, foreground) = (theme.sidebar_accent, theme.sidebar_accent_foreground);
-        let settings = h_flex()
-            .id("settings")
-            .test_support()
-            .role(Role::Button)
-            .aria_label("Settings")
+        let footer = v_flex()
             .w_full()
-            .h(px(28.))
-            .px_2()
-            .gap_2()
-            .rounded(theme.radius)
-            .text_sm()
-            .cursor_pointer()
-            .hover(|item| item.bg(accent.opacity(0.8)).text_color(foreground))
-            .when(is_open, |item| item.bg(accent).text_color(foreground))
-            .on_click(cx.listener(|this, _, _, cx| this.show(Page::Settings, cx)))
-            .child(Icon::new(IconName::Settings))
-            .child("Settings");
+            .child(self.footer_item("lossy-copy", Page::LossyCopy, IconName::Smartphone, cx))
+            .child(self.footer_item("settings", Page::Settings, IconName::Settings, cx));
         let to_fix = ProblemKind::ALL.iter().zip(self.counts);
         let to_fix = to_fix.map(|(&kind, count)| {
             let color = if count > 0 {
@@ -82,9 +67,39 @@ impl MainWindow {
         Sidebar::new("sidebar")
             .collapsible(false)
             .w(WIDTH)
-            .footer(settings)
+            .footer(footer)
             .child(SidebarGroup::new("Library").child(SidebarMenu::new().children(library)))
             .child(SidebarGroup::new("To fix").child(SidebarMenu::new().children(to_fix)))
+    }
+
+    /// Like the kit's items, which can't be in the footer.
+    fn footer_item(
+        &self,
+        id: &'static str,
+        page: Page,
+        icon: IconName,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let is_open = self.page == page;
+        let theme = cx.theme();
+        let (accent, foreground) = (theme.sidebar_accent, theme.sidebar_accent_foreground);
+        h_flex()
+            .id(id)
+            .test_support()
+            .role(Role::Button)
+            .aria_label(page.title())
+            .w_full()
+            .h(px(28.))
+            .px_2()
+            .gap_2()
+            .rounded(theme.radius)
+            .text_sm()
+            .cursor_pointer()
+            .hover(|item| item.bg(accent.opacity(0.8)).text_color(foreground))
+            .when(is_open, |item| item.bg(accent).text_color(foreground))
+            .on_click(cx.listener(move |this, _, _, cx| this.show(page, cx)))
+            .child(Icon::new(icon))
+            .child(page.title())
     }
 
     fn sidebar_item(&self, page: Page, count: usize, cx: &mut Context<Self>) -> SidebarMenuItem {

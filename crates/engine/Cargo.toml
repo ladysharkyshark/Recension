@@ -10,10 +10,13 @@ publish = false
 workspace = true
 
 [dependencies]
-image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "tiff", "webp"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+jiff = "1.1.1"
+recension-codec = { path = "../codec" }
 recension-core = { path = "../core" }
 recension-index = { path = "../index" }
 recension-tags = { path = "../tags" }
+rustix = { version = "1.1.7", features = ["fs", "process"] }
 serde = { version = "1.0.230", features = ["derive"] }
 tempfile = "3.27.0"
 thiserror = "2.0.24"
@@ -21,5 +24,6 @@ toml = "1.2.3"
 toml_edit = "0.25.22"
 
 [dev-dependencies]
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 proptest = "1.12.0"
 recension-testkit = { path = "../testkit" }

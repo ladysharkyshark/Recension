@@ -1,7 +1,8 @@
 //! Everything Recension does. The CLI and the GUI only call this.
 //!
 //! [`Engine`] is the way in. It never writes to the music library: the only
-//! files it changes are its own index, settings and small covers.
+//! files it changes are its own index, settings and small covers, and the lossy
+//! copy.
 #![forbid(unsafe_code)]
 
 use std::fs;
@@ -19,11 +20,14 @@ use recension_index::Index;
 pub mod config;
 pub mod covers;
 pub mod files;
+pub mod lossy;
 pub mod scan;
+mod trash;
 
 use config::{Config, FirstPage};
 use covers::Covers;
 use files::Disk;
+use lossy::Prepared;
 use scan::{Event, Options, Summary};
 
 /// Why something didn't work.
@@ -39,6 +43,12 @@ pub enum Error {
     /// The scan couldn't be done.
     #[error(transparent)]
     Scan(#[from] scan::Error),
+    /// There's no plan for the lossy copy.
+    #[error(transparent)]
+    Lossy(#[from] lossy::Error),
+    /// The lossy copy couldn't be finished.
+    #[error(transparent)]
+    Run(#[from] lossy::run::Error),
     /// The folder for the index couldn't be created.
     #[error("couldn't create {}: {error}", path.display())]
     IndexFolder {
@@ -63,13 +73,17 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// If Recension's own files would be inside the library.
+    /// If Recension's own files would be inside the library, or if the lossy copy
+    /// overlaps with either.
     pub fn new(config: Config) -> Result<Self, Error> {
         let library = real_path(&config.library);
         for own in [&config.index, &config.covers, &config.last_page] {
             if real_path(own).starts_with(&library) {
                 return Err(Error::InsideLibrary(own.clone()));
             }
+        }
+        if let Some(folder) = &config.lossy_copy {
+            lossy::check_folder(&config, folder)?;
         }
         Ok(Self { config })
     }
@@ -157,27 +171,21 @@ impl Engine {
     #[must_use = "dropping this cancels the scan"]
     pub fn scan(&self, options: Options) -> RunningScan {
         let engine = self.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let is_cancelled = Arc::clone(&cancel);
-        let (sender, events) = mpsc::channel();
-        let thread = thread::spawn(move || {
+        Running::start(move |report, cancel| {
             let disk = Disk::new(engine.config.library.clone());
             let mut index = engine.open_index()?;
-            // If nobody listens, that's fine.
-            let report = |event| drop(sender.send(event));
-            Ok(scan::scan(
-                &disk,
-                &mut index,
-                options,
-                report,
-                &is_cancelled,
-            )?)
-        });
-        RunningScan {
-            events,
-            cancel,
-            thread: Some(thread),
-        }
+            Ok(scan::scan(&disk, &mut index, options, report, cancel)?)
+        })
+    }
+
+    /// Scans the library, and works out what has to change in the lossy copy. This
+    /// changes nothing in there, except that it cleans up after an interrupted run.
+    ///
+    /// The result is `None` if cancelled.
+    #[must_use = "dropping this cancels it"]
+    pub fn plan_lossy(&self) -> Running<Event, Option<Prepared>> {
+        let engine = self.clone();
+        Running::start(move |report, cancel| lossy::prepare(engine, report, cancel))
     }
 
     fn open_index(&self) -> Result<Index, Error> {
@@ -191,22 +199,43 @@ impl Engine {
     }
 }
 
-/// A scan in progress. Dropping it cancels the scan.
+/// A scan in progress.
+pub type RunningScan = Running<Event, Summary>;
+
+/// Something in progress on its own thread. Dropping it cancels it.
 #[derive(Debug)]
-pub struct RunningScan {
-    events: Receiver<Event>,
+pub struct Running<E, T> {
+    events: Receiver<E>,
     cancel: Arc<AtomicBool>,
-    thread: Option<JoinHandle<Result<Summary, Error>>>,
+    thread: Option<JoinHandle<Result<T, Error>>>,
 }
 
-impl RunningScan {
-    /// What's happening. Ends when the scan does.
+impl<E: Send + 'static, T: Send + 'static> Running<E, T> {
+    /// Calls `work` with a function that reports events.
+    fn start(
+        work: impl FnOnce(&dyn Fn(E), &AtomicBool) -> Result<T, Error> + Send + 'static,
+    ) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let is_cancelled = Arc::clone(&cancel);
+        let (sender, events) = mpsc::channel();
+        // If nobody listens, that's fine.
+        let thread = thread::spawn(move || work(&|event| drop(sender.send(event)), &is_cancelled));
+        Self {
+            events,
+            cancel,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl<E, T> Running<E, T> {
+    /// What's happening. Ends when the work does.
     #[must_use]
-    pub const fn events(&self) -> &Receiver<Event> {
+    pub const fn events(&self) -> &Receiver<E> {
         &self.events
     }
 
-    /// Stops the scan after the current file. It keeps what it has read so far.
+    /// Stops soon, after the current file. Whatever is finished stays.
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
@@ -215,12 +244,12 @@ impl RunningScan {
     ///
     /// # Errors
     ///
-    /// If the scan failed.
+    /// If the work failed.
     ///
     /// # Panics
     ///
-    /// If the scan did.
-    pub fn finish(mut self) -> Result<Summary, Error> {
+    /// If the work did.
+    pub fn finish(mut self) -> Result<T, Error> {
         let thread = self
             .thread
             .take()
@@ -231,7 +260,7 @@ impl RunningScan {
     }
 }
 
-impl Drop for RunningScan {
+impl<E, T> Drop for Running<E, T> {
     fn drop(&mut self) {
         if let Some(thread) = self.thread.take() {
             self.cancel();
