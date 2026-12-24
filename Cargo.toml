@@ -10,5 +10,5 @@ unsafe_op_in_unsafe_fn = "deny"
 undocumented_unsafe_blocks = "deny"
 
 # The tests do a lot of arithmetic.
-[profile.test]
+[profile.test.package.sincope]
 opt-level = 2

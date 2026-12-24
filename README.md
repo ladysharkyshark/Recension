@@ -12,10 +12,11 @@ It can scan a library and show what's missing. It doesn't change any music yet.
 mkdir -p ~/.config/recension
 echo 'library = "/path/to/your/music"' > ~/.config/recension/config.toml
 cargo install --path apps/cli
-recension
+cargo install --path apps/gui
 ```
 
-`recension` alone opens a prompt. `recension --help` lists the commands for scripts.
+`recension-gui` opens a window. `recension` opens a prompt, and `recension --help`
+lists the commands for scripts.
 
 ## The rest
 

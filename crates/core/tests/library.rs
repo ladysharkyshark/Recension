@@ -191,6 +191,18 @@ mod albums {
     }
 
     #[test]
+    fn positions_have_two_digits() {
+        let position = |fields| {
+            let library = library(vec![track("1.flac", fields)], &[]);
+            library.tracks()[0].position()
+        };
+        let both = position(&[("TRACKNUMBER", "7/12"), ("DISCNUMBER", "2")]);
+        assert_eq!(both.as_deref(), Some("2-07"));
+        assert_eq!(position(&[("TRACKNUMBER", "7")]).as_deref(), Some("07"));
+        assert_eq!(position(&[("DISCNUMBER", "2")]), None);
+    }
+
+    #[test]
     fn an_unnumbered_disc_is_the_first() {
         let library = library(
             vec![
@@ -283,6 +295,18 @@ mod problems {
         assert!(!is_fine(Codec::Flac, 44_100, Some(24)));
         assert!(!is_fine(Codec::Flac, 96_000, Some(16)));
         assert!(!is_fine(Codec::Alac, 44_100, Some(16)));
+    }
+
+    #[test]
+    fn describes_an_album_with_its_tracks() {
+        let mut second = complete("a/2.flac");
+        second.audio.sample_rate = 96_000;
+        let library = library(vec![complete("a/1.flac"), second], &[]);
+        let album = &library.albums()[0];
+        assert_eq!(
+            library.describe_problems(album),
+            "no cover, no lyrics, needs converting (1)"
+        );
     }
 
     #[test]
