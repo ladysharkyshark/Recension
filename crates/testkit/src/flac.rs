@@ -1,7 +1,9 @@
 //! Builds FLAC files, including damaged ones.
 //!
-//! They have real metadata but no real sound, which is enough for anything that
-//! only reads metadata.
+//! Unless you add [`sound`](Flac::sound), they only have real metadata. That's
+//! enough for anything that doesn't decode them.
+
+use md5::{Digest, Md5};
 
 /// What goes into a FLAC file. Change the fields, then call
 /// [`build`](Self::build).
@@ -88,6 +90,46 @@ impl Flac {
         self
     }
 
+    /// Adds real sound, with a checksum. Set the format first, with 16 or 24 bits.
+    ///
+    /// The channels take turns in `samples`. Nothing is compressed.
+    #[must_use]
+    pub fn sound(mut self, samples: &[i32]) -> Self {
+        let channels = usize::from(self.channels);
+        let bytes = usize::from(self.bit_depth / 8);
+        self.samples = (samples.len() / channels) as u64;
+        let mut md5 = Md5::new();
+        for sample in samples {
+            md5.update(&sample.to_le_bytes()[..bytes]);
+        }
+        self.md5 = md5.finalize().into();
+
+        self.audio.clear();
+        for (number, block) in samples.chunks(4096 * channels).enumerate() {
+            let start = self.audio.len();
+            // 16 bits for the block size, and take the rest from the metadata.
+            self.audio
+                .extend([0xff, 0xf8, 0x70, (self.channels - 1) << 4]);
+            let number = u32::try_from(number).expect("a short song");
+            let number = char::from_u32(number).expect("a short song");
+            // The format uses the encoding from UTF-8.
+            self.audio.extend(number.to_string().as_bytes());
+            let frames = u16::try_from(block.len() / channels - 1).expect("a small block");
+            self.audio.extend(frames.to_be_bytes());
+            self.audio
+                .push(crc(8, 0x07, &self.audio[start..]).to_be_bytes()[1]);
+            for channel in 0..channels {
+                self.audio.push(0b10); // not compressed
+                for sample in block.iter().skip(channel).step_by(channels) {
+                    self.audio.extend(&sample.to_be_bytes()[4 - bytes..]);
+                }
+            }
+            let crc = crc(16, 0x8005, &self.audio[start..]);
+            self.audio.extend(crc.to_be_bytes());
+        }
+        self
+    }
+
     /// The finished file.
     #[must_use]
     pub fn build(&self) -> Vec<u8> {
@@ -112,6 +154,20 @@ impl Flac {
         file.extend(&self.audio);
         file
     }
+}
+
+/// The checksum for the end of frames and their headers.
+fn crc(bits: u32, polynomial: u16, bytes: &[u8]) -> u16 {
+    let mask = u16::MAX >> (16 - bits);
+    let mut crc = 0;
+    for &byte in bytes {
+        crc ^= u16::from(byte) << (bits - 8);
+        for _ in 0..8 {
+            let carry = crc >> (bits - 1) & 1;
+            crc = (crc << 1 & mask) ^ (carry * polynomial);
+        }
+    }
+    crc
 }
 
 /// The content of a block with comments.
