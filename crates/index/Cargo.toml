@@ -1,0 +1,15 @@
+[package]
+name = "recension-index"
+version = "0.0.0"
+edition = "2024"
+description = "Remembers what is in a music library"
+repository = "https://github.com/ladysharkyshark/Recension"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+recension-core = { path = "../core" }
+rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
+thiserror = "2.0.24"

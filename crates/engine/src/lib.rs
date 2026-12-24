@@ -1,0 +1,198 @@
+//! Everything Recension does. The CLI and the GUI only call this.
+//!
+//! [`Engine`] is the way in. It never writes to the music library: the only
+//! file it changes is its own index.
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
+
+pub use recension_core as core;
+use recension_core::library::Library;
+use recension_index::Index;
+
+pub mod config;
+pub mod files;
+pub mod scan;
+
+use config::Config;
+use files::Disk;
+use scan::{Event, Options, Summary};
+
+/// Why something didn't work.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// The configuration is missing or wrong.
+    #[error(transparent)]
+    Config(#[from] config::Error),
+    /// The index is unusable.
+    #[error(transparent)]
+    Index(#[from] recension_index::Error),
+    /// The scan couldn't be done.
+    #[error(transparent)]
+    Scan(#[from] scan::Error),
+    /// The folder for the index couldn't be created.
+    #[error("couldn't create {}: {error}", path.display())]
+    IndexFolder {
+        /// The folder.
+        path: PathBuf,
+        /// What the system said.
+        error: io::Error,
+    },
+    /// The index would end up between the music.
+    #[error("the index can't be inside the music library: {}", .0.display())]
+    IndexInLibrary(PathBuf),
+}
+
+/// Works on one music library.
+#[derive(Clone, Debug)]
+pub struct Engine {
+    config: Config,
+}
+
+impl Engine {
+    /// Checks the configuration. Doesn't read or create anything yet.
+    ///
+    /// # Errors
+    ///
+    /// If the index would be inside the library.
+    pub fn new(config: Config) -> Result<Self, Error> {
+        if real_path(&config.index).starts_with(real_path(&config.library)) {
+            return Err(Error::IndexInLibrary(config.index));
+        }
+        Ok(Self { config })
+    }
+
+    /// The library as of the last scan. It's empty before the first one.
+    ///
+    /// This only uses the index, so it works while the library isn't mounted.
+    ///
+    /// # Errors
+    ///
+    /// If the index can't be read.
+    pub fn library(&self) -> Result<Library, Error> {
+        let everything = self.open_index()?.load()?;
+        Ok(Library::new(
+            everything.tracks,
+            everything.other_files,
+            everything.unreadable,
+        ))
+    }
+
+    /// Whether nothing has been scanned yet.
+    ///
+    /// # Errors
+    ///
+    /// If the index can't be read.
+    pub fn needs_first_scan(&self) -> Result<bool, Error> {
+        Ok(self.open_index()?.is_empty()?)
+    }
+
+    /// Brings the index up to date, on its own thread.
+    #[must_use = "dropping this cancels the scan"]
+    pub fn scan(&self, options: Options) -> RunningScan {
+        let engine = self.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let is_cancelled = Arc::clone(&cancel);
+        let (sender, events) = mpsc::channel();
+        let thread = thread::spawn(move || {
+            let disk = Disk::new(engine.config.library.clone());
+            let mut index = engine.open_index()?;
+            // If nobody listens, that's fine.
+            let report = |event| drop(sender.send(event));
+            Ok(scan::scan(
+                &disk,
+                &mut index,
+                options,
+                report,
+                &is_cancelled,
+            )?)
+        });
+        RunningScan {
+            events,
+            cancel,
+            thread: Some(thread),
+        }
+    }
+
+    fn open_index(&self) -> Result<Index, Error> {
+        if let Some(folder) = self.config.index.parent() {
+            fs::create_dir_all(folder).map_err(|error| Error::IndexFolder {
+                path: folder.to_owned(),
+                error,
+            })?;
+        }
+        Ok(Index::open(&self.config.index)?)
+    }
+}
+
+/// A scan in progress. Dropping it cancels the scan.
+#[derive(Debug)]
+pub struct RunningScan {
+    events: Receiver<Event>,
+    cancel: Arc<AtomicBool>,
+    thread: Option<JoinHandle<Result<Summary, Error>>>,
+}
+
+impl RunningScan {
+    /// What's happening. Ends when the scan does.
+    #[must_use]
+    pub const fn events(&self) -> &Receiver<Event> {
+        &self.events
+    }
+
+    /// Stops the scan after the current file. It keeps what it has read so far.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
+    /// Waits for the end.
+    ///
+    /// # Errors
+    ///
+    /// If the scan failed.
+    ///
+    /// # Panics
+    ///
+    /// If the scan did.
+    pub fn finish(mut self) -> Result<Summary, Error> {
+        let thread = self
+            .thread
+            .take()
+            .expect("only `finish` and `drop` take it");
+        thread
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    }
+}
+
+impl Drop for RunningScan {
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            self.cancel();
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Resolves links in the part of `path` that exists.
+fn real_path(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    for existing in path.ancestors() {
+        if let (Ok(real), Ok(rest)) = (existing.canonicalize(), path.strip_prefix(existing)) {
+            // Joining an empty path would add a slash.
+            return if rest.as_os_str().is_empty() {
+                real
+            } else {
+                real.join(rest)
+            };
+        }
+    }
+    path
+}

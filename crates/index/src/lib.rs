@@ -1,0 +1,415 @@
+//! Remembers what is in a music library, so that it doesn't have to be read
+//! again every time.
+//!
+//! The index only records what was on disk. Deleting it costs a new scan and
+//! nothing else.
+#![forbid(unsafe_code)]
+
+use std::collections::HashMap;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use recension_core::library::Unreadable;
+use recension_core::tags::{Entry, Tags};
+use recension_core::track::{Audio, Codec, Track};
+use rusqlite::{
+    Connection, OptionalExtension, Row, Transaction, TransactionBehavior, named_params, params,
+};
+
+/// Increase this whenever files would be read differently than before. The next
+/// scan then reads all of them again.
+const READER: i64 = 1;
+
+/// Each entry takes the database one version further. Once released, never change
+/// one. Add another instead.
+const MIGRATIONS: [&str; 1] = [include_str!("schema.sql")];
+
+/// Why the index can't be used.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    /// SQLite reported a problem.
+    #[error("problem with the index: {0}")]
+    Database(#[from] rusqlite::Error),
+    /// Someone has already used a later version of Recension.
+    #[error("the index was made by a newer version of Recension")]
+    TooNew,
+    /// There's something in it that we would never write.
+    #[error("the index is damaged: {0}")]
+    Damaged(&'static str),
+}
+
+/// What tells us that a file has changed, without reading it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct Stamp {
+    /// In bytes.
+    pub size: u64,
+    /// When the content last changed, in nanoseconds since 1970. Programs can
+    /// set this to anything.
+    pub modified: i64,
+    /// When anything about the file last changed. Programs can't fake this one.
+    pub changed: i64,
+}
+
+impl Stamp {
+    /// Differs from every real file, so the next scan will read it again.
+    pub const UNKNOWN: Self = Self {
+        size: 0,
+        modified: 0,
+        changed: 0,
+    };
+}
+
+/// What there is to remember about one file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Record {
+    /// Relative to the library's folder.
+    pub path: PathBuf,
+    /// From before the file was read.
+    pub stamp: Stamp,
+    /// What was in it.
+    pub content: Content,
+}
+
+/// What was in a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Content {
+    /// Music.
+    Audio(Audio, Tags),
+    /// Music that couldn't be read, and why.
+    Unreadable(String),
+    /// Something else, which wasn't read.
+    Other,
+}
+
+/// Everything in the index, ready for
+/// [`Library::new`](recension_core::library::Library::new).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Everything {
+    /// Audio files.
+    pub tracks: Vec<Track>,
+    /// Audio files that couldn't be read.
+    pub unreadable: Vec<Unreadable>,
+    /// The paths of all other files.
+    pub other_files: Vec<PathBuf>,
+}
+
+/// An open index.
+#[derive(Debug)]
+pub struct Index {
+    db: Connection,
+}
+
+impl Index {
+    /// Opens the index at `path`, or creates it. Its folder has to exist.
+    ///
+    /// # Errors
+    ///
+    /// If the file can't be used, or comes from a newer version.
+    pub fn open(path: &Path) -> Result<Self, Error> {
+        Self::prepare(Connection::open(path)?)
+    }
+
+    /// An index that disappears when it's closed.
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails.
+    pub fn in_memory() -> Result<Self, Error> {
+        Self::prepare(Connection::open_in_memory()?)
+    }
+
+    fn prepare(mut db: Connection) -> Result<Self, Error> {
+        // The CLI and the GUI may both be running.
+        db.busy_timeout(Duration::from_secs(10))?;
+        db.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
+        migrate(&mut db)?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        Ok(Self { db })
+    }
+
+    /// The path and stamp of every file.
+    ///
+    /// Files that an older version of the code has read get
+    /// [`Stamp::UNKNOWN`].
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails.
+    pub fn stamps(&self) -> Result<HashMap<PathBuf, Stamp>, Error> {
+        let mut query = self
+            .db
+            .prepare("SELECT path, size, modified, changed, reader FROM file")?;
+        let stamps = query.query_map([], |row| {
+            let stamp = if row.get::<_, i64>("reader")? == READER {
+                Stamp {
+                    size: row.get("size")?,
+                    modified: row.get("modified")?,
+                    changed: row.get("changed")?,
+                }
+            } else {
+                Stamp::UNKNOWN
+            };
+            Ok((path(row)?, stamp))
+        })?;
+        Ok(stamps.collect::<Result<_, _>>()?)
+    }
+
+    /// Adds or replaces files, all or none.
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails. Then nothing has changed.
+    pub fn save(&mut self, records: &[Record]) -> Result<(), Error> {
+        let changes = self.db.transaction()?;
+        for record in records {
+            save(&changes, record)?;
+        }
+        Ok(changes.commit()?)
+    }
+
+    /// Forgets files, all or none. This doesn't touch the files themselves.
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails. Then nothing has changed.
+    pub fn forget<'a>(&mut self, paths: impl IntoIterator<Item = &'a Path>) -> Result<(), Error> {
+        let changes = self.db.transaction()?;
+        for path in paths {
+            forget(&changes, path)?;
+        }
+        Ok(changes.commit()?)
+    }
+
+    /// Loads everything.
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails, or the index is damaged.
+    pub fn load(&mut self) -> Result<Everything, Error> {
+        // Without a transaction, a scan could change things between the queries.
+        let db = self.db.transaction()?;
+        let mut query = db.prepare(
+            "SELECT * FROM file LEFT JOIN audio ON audio.file = file.id ORDER BY file.id",
+        )?;
+        // In the same order, so that both can be read side by side.
+        let mut tag_query = db.prepare("SELECT * FROM tag ORDER BY file, position")?;
+        let mut tag_rows = tag_query.query([])?;
+        let mut next_tag = tag_rows.next()?.map(tag).transpose()?;
+
+        let mut everything = Everything::default();
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get("id")?;
+            let path = path(row)?;
+            if let Some(error) = row.get("error")? {
+                everything.unreadable.push(Unreadable { path, error });
+            } else if let Some(codec) = row.get::<_, Option<String>>("codec")? {
+                let mut entries = Vec::new();
+                while let Some((_, entry)) = next_tag.take_if(|(file, _)| *file == id) {
+                    entries.push(entry?);
+                    next_tag = tag_rows.next()?.map(tag).transpose()?;
+                }
+                everything.tracks.push(Track {
+                    path,
+                    audio: audio(row, &codec)?,
+                    tags: entries.into_iter().collect(),
+                });
+            } else {
+                everything.other_files.push(path);
+            }
+        }
+        Ok(everything)
+    }
+
+    /// Whether there are no files in it.
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails.
+    pub fn is_empty(&self) -> Result<bool, Error> {
+        let first = self
+            .db
+            .query_row("SELECT 1 FROM file LIMIT 1", [], |_| Ok(()));
+        Ok(first.optional()?.is_none())
+    }
+}
+
+/// Brings the tables up to date.
+fn migrate(db: &mut Connection) -> Result<(), Error> {
+    let version = |db: &Connection| -> Result<usize, Error> {
+        Ok(db.pragma_query_value(None, "user_version", |row| row.get(0))?)
+    };
+    let latest = MIGRATIONS.len();
+    if version(db)? == latest {
+        return Ok(());
+    }
+
+    // Someone else may be doing the same, so wait for them and look again.
+    let changes = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let missing = MIGRATIONS.get(version(&changes)?..).ok_or(Error::TooNew)?;
+    for migration in missing {
+        changes.execute_batch(migration)?;
+    }
+    changes.pragma_update(None, "user_version", latest)?;
+    Ok(changes.commit()?)
+}
+
+fn forget(db: &Transaction<'_>, path: &Path) -> Result<(), Error> {
+    db.prepare_cached("DELETE FROM file WHERE path = ?")?
+        .execute([path.as_os_str().as_bytes()])?;
+    Ok(())
+}
+
+fn save(db: &Transaction<'_>, record: &Record) -> Result<(), Error> {
+    // This also removes the old details and tags.
+    forget(db, &record.path)?;
+
+    let error = match &record.content {
+        Content::Unreadable(error) => Some(error),
+        _ => None,
+    };
+    let id = db
+        .prepare_cached(
+            "INSERT INTO file (path, size, modified, changed, reader, error)
+             VALUES (:path, :size, :modified, :changed, :reader, :error)",
+        )?
+        .insert(named_params! {
+            ":path": record.path.as_os_str().as_bytes(),
+            ":size": record.stamp.size,
+            ":modified": record.stamp.modified,
+            ":changed": record.stamp.changed,
+            ":reader": READER,
+            ":error": error,
+        })?;
+
+    let Content::Audio(audio, tags) = &record.content else {
+        return Ok(());
+    };
+    db.prepare_cached(
+        "INSERT INTO audio VALUES (:file, :codec, :sample_rate, :bit_depth, :channels,
+             :duration, :md5, :has_picture, :has_id3)",
+    )?
+    .execute(named_params! {
+        ":file": id,
+        ":codec": codec_name(audio.codec),
+        ":sample_rate": audio.sample_rate,
+        ":bit_depth": audio.bit_depth,
+        ":channels": audio.channels,
+        ":duration": i64::try_from(audio.duration.as_nanos()).unwrap_or(i64::MAX),
+        ":md5": audio.md5,
+        ":has_picture": audio.has_picture,
+        ":has_id3": audio.has_stray_id3,
+    })?;
+
+    let mut insert = db.prepare_cached("INSERT INTO tag VALUES (?, ?, ?, ?)")?;
+    for (position, entry) in tags.entries().iter().enumerate() {
+        let (name, value) = match entry {
+            Entry::Field { name, value } => (Some(name), value.as_bytes()),
+            Entry::Malformed(bytes) => (None, &bytes[..]),
+        };
+        insert.execute(params![id, position, name, value])?;
+    }
+    Ok(())
+}
+
+fn path(row: &Row<'_>) -> rusqlite::Result<PathBuf> {
+    let path = row.get_ref("path")?.as_blob()?;
+    Ok(PathBuf::from(OsStr::from_bytes(path)))
+}
+
+/// Which file a tag belongs to, and the tag.
+type FileTag = (i64, Result<Entry, Error>);
+
+fn tag(row: &Row<'_>) -> rusqlite::Result<FileTag> {
+    let value: Vec<u8> = row.get("value")?;
+    let entry = match row.get("name")? {
+        Some(name) => String::from_utf8(value)
+            .map(|value| Entry::Field { name, value })
+            .map_err(|_| Error::Damaged("a tag isn't text")),
+        None => Ok(Entry::Malformed(value)),
+    };
+    Ok((row.get("file")?, entry))
+}
+
+fn audio(row: &Row<'_>, codec: &str) -> Result<Audio, Error> {
+    let codec = CODECS
+        .into_iter()
+        .find(|&known| codec_name(known) == codec)
+        .ok_or(Error::Damaged("unknown codec"))?;
+    Ok(Audio {
+        codec,
+        sample_rate: row.get("sample_rate")?,
+        bit_depth: row.get("bit_depth")?,
+        channels: row.get("channels")?,
+        duration: Duration::from_nanos(row.get("duration")?),
+        md5: row.get("md5")?,
+        has_picture: row.get("has_picture")?,
+        has_stray_id3: row.get("has_id3")?,
+    })
+}
+
+const CODECS: [Codec; 12] = [
+    Codec::Flac,
+    Codec::Alac,
+    Codec::Pcm,
+    Codec::WavPack,
+    Codec::MonkeysAudio,
+    Codec::Dsd,
+    Codec::Mp3,
+    Codec::Aac,
+    Codec::Opus,
+    Codec::Vorbis,
+    Codec::Speex,
+    Codec::Musepack,
+];
+
+/// The name in the database. Never change one, or old indexes stop working.
+const fn codec_name(codec: Codec) -> &'static str {
+    match codec {
+        Codec::Flac => "flac",
+        Codec::Alac => "alac",
+        Codec::Pcm => "pcm",
+        Codec::WavPack => "wavpack",
+        Codec::MonkeysAudio => "ape",
+        Codec::Dsd => "dsd",
+        Codec::Mp3 => "mp3",
+        Codec::Aac => "aac",
+        Codec::Opus => "opus",
+        Codec::Vorbis => "vorbis",
+        Codec::Speex => "speex",
+        Codec::Musepack => "musepack",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_an_index_from_the_future() {
+        let db = Connection::open_in_memory().unwrap();
+        db.pragma_update(None, "user_version", 1000).unwrap();
+        assert!(matches!(Index::prepare(db), Err(Error::TooNew)));
+    }
+
+    #[test]
+    fn a_new_reader_reads_everything_again() {
+        let mut index = Index::in_memory().unwrap();
+        let record = Record {
+            path: "a".into(),
+            stamp: Stamp {
+                size: 1,
+                modified: 2,
+                changed: 3,
+            },
+            content: Content::Other,
+        };
+        index.save(std::slice::from_ref(&record)).unwrap();
+        assert_eq!(index.stamps().unwrap()[Path::new("a")], record.stamp);
+        index.db.execute("UPDATE file SET reader = 0", []).unwrap();
+        assert_eq!(index.stamps().unwrap()[Path::new("a")], Stamp::UNKNOWN);
+    }
+}
