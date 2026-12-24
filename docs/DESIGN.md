@@ -16,6 +16,9 @@ The app is Recension. The resampler crate is sincope. Both names may change.
 | Compiler | Latest stable. Nightly is allowed where it helps optimization |
 | Frontends | GUI and CLI from the start, both over `engine` |
 | GUI toolkit | GPUI with `gpui-component`, through the `gpui-kit` crate. Iced is the fallback |
+| GUI look | The [mockups](https://claude.ai/artifact/A2NyNGKyQYZVKKjviGwqxA), in the kit's default light and dark themes until there is a brand |
+| First page | The album shelf. A setting changes it |
+| Release matching | Part of import, which picks the best release and lets you change it. Also works on its own, for albums already in the library |
 | CLI | Interactive session like fdisk, plus plain commands for scripts |
 | Library format | FLAC, 16-bit, 44.1kHz (standard) or 48kHz (accepted). ALAC and WAV become FLAC |
 | Sample rates | Divide evenly: see the table below |
@@ -58,7 +61,8 @@ Bit depth is separate: a 24-bit file at 44.1 or 48kHz becomes 16-bit without res
       cli
       gui
 
-Later: `match` (release scoring) and `musicbrainz` (client and cache).
+Later: `match` (release scoring) and `musicbrainz` (client and cache). Import uses them,
+but they know nothing about import, so that library albums can be matched too.
 
 ## The index
 
@@ -91,12 +95,15 @@ The SSD does the work and the HDD gets one sequential write:
 2. Verify the FLAC MD5 of each source file, so damaged downloads stop here.
 3. Strip ID3 from FLAC. Keep any data that exists only in the ID3 tag.
 4. Normalize format, sample rate and bit depth. Skip files that already match.
-5. Fetch and reconcile lyrics. Write the cover if missing.
-6. Plan names. Refuse if two tracks map to one path, compared case-insensitively.
-7. Copy to a hidden folder on the **library's** filesystem, sync, and read back the hashes.
-8. Rename into place. Refuse to overwrite. If a rename crosses filesystems or
+5. Match the album to a MusicBrainz release, unless the user wants none. Pick the best
+   one if it fits well, otherwise ask. The pick can be changed until the import runs.
+   AcoustID can help with this later.
+6. Fetch and reconcile lyrics. Write the cover if missing.
+7. Plan names. Refuse if two tracks map to one path, compared case-insensitively.
+8. Copy to a hidden folder on the **library's** filesystem, sync, and read back the hashes.
+9. Rename into place. Refuse to overwrite. If a rename crosses filesystems or
    datasets, that is an error in choosing the hidden folder, not a reason to copy over.
-9. Update the index. Trash the source if enabled.
+10. Update the index. Trash the source if enabled.
 
 Each finished step is recorded, so an interrupted import resumes.
 
@@ -186,7 +193,8 @@ Read in the code, not reproduced:
 
 1. sincope, planned separately
 2. `core`, `tags`, `index`, and a read-only library view in both frontends. Does not wait for sincope
-3. Lossy copy
-4. Import and normalization
-5. Editing
-6. Matching
+3. The new window: browsing, settings and lists of what to fix
+4. Lossy copy
+5. Matching
+6. Import and normalization
+7. Editing and fixing, including another release for an album in the library
