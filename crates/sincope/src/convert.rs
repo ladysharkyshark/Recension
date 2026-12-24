@@ -3,18 +3,17 @@
 //! [`Resampler`] picks the stages and filters for you, when your program
 //! compiles. Asking for a conversion that doesn't exist is a compile error.
 //!
-//! | From | To | |
-//! |---|---|---|
-//! | 44.1 kHz | 48 kHz | [`Full`] is fastest here |
-//! | 48 kHz | 44.1 kHz | [`Full`] is fastest here |
-//! | 88.2 or 176.4 kHz | 44.1 kHz | [`Fast`] is fastest here |
-//! | 96 or 192 kHz | 48 kHz | [`Fast`] is fastest here |
-//! | 48 kHz | 16 kHz | for speech, [`Full`] only |
+//! | From | To |
+//! |---|---|
+//! | 44.1 kHz | 48 kHz |
+//! | 48, 88.2 or 176.4 kHz | 44.1 kHz |
+//! | 96 or 192 kHz | 48 kHz |
+//! | 48 kHz | 16 kHz, for speech, with [`Full`] only |
 //!
 //! For others, see [`convert!`](crate::convert!).
 
 use crate::{
-    quality::{Fast, Full, Quality},
+    quality::{Full, LowLatency, Quality},
     stage::{Progress, Stage},
 };
 use core::fmt;
@@ -33,17 +32,19 @@ use core::fmt;
 /// assert_eq!(output.len(), 48_000);
 /// ```
 ///
-/// The third parameter is the [`Quality`]. The default is [`Fast`], and
-/// [`Full`] is a drop-in replacement:
+/// The third parameter is the [`Quality`]. The default is [`Full`], which is best
+/// for files. For live audio, use [`LowLatency`]:
 ///
 /// ```
-/// use sincope::{Full, Resampler};
+/// use sincope::{LowLatency, Resampler};
 ///
-/// let resampler = Resampler::<96_000, 48_000, Full>::new();
+/// let resampler = Resampler::<44_100, 48_000, LowLatency>::new();
 /// ```
+///
+/// [`quality`](crate::quality#latency) compares them.
 ///
 /// For stereo and more, see [`Channels`](crate::Channels).
-pub struct Resampler<const FROM: u32, const TO: u32, Q: Convert<FROM, TO> = Fast> {
+pub struct Resampler<const FROM: u32, const TO: u32, Q: Convert<FROM, TO> = Full> {
     stage: Q::Stage,
 }
 
@@ -54,7 +55,7 @@ pub struct Resampler<const FROM: u32, const TO: u32, Q: Convert<FROM, TO> = Fast
 #[diagnostic::on_unimplemented(
     message = "`{Self}` can't convert from {FROM} to {TO} Hz",
     label = "no filters for this conversion",
-    note = "`Fast` keeps everything up to 20 kHz, so both rates must be above 40 kHz. `Full` has no such limit",
+    note = "`LowLatency` keeps everything up to 20 kHz, so both rates must be above 40 kHz. `Full` has no such limit",
     note = "`sincope::convert!` adds other conversions"
 )]
 pub trait Convert<const FROM: u32, const TO: u32>: Quality {
@@ -81,8 +82,8 @@ impl<const FROM: u32, const TO: u32, Q: Convert<FROM, TO>> Resampler<FROM, TO, Q
     /// Convert as much as possible.
     ///
     /// Stops when `input` runs out or `output` is full, whichever is first. Chunks
-    /// can have any size, but from about 1300 samples it is fastest. [`Full`] always
-    /// collects a few thousand samples before it writes any.
+    /// can have any size, but from about 1300 samples it is fastest. How far the output lags
+    /// behind depends on the [quality](crate::quality#latency).
     pub fn process(&mut self, input: &[f32], output: &mut [f32]) -> Progress {
         self.stage.process(input, output)
     }
@@ -162,7 +163,7 @@ impl<const FROM: u32, const TO: u32, Q: Convert<FROM, TO>> fmt::Debug for Resamp
 /// ```
 ///
 /// It has to be a new type, because Rust doesn't let other crates add conversions
-/// to [`Fast`] and [`Full`].
+/// to [`LowLatency`] and [`Full`].
 ///
 /// # Faster steps
 ///
@@ -171,7 +172,7 @@ impl<const FROM: u32, const TO: u32, Q: Convert<FROM, TO>> fmt::Debug for Resamp
 ///
 /// | Steps | For | |
 /// |---|---|---|
-/// | `halve` | half the rate | needs [`Folding::AbovePassband`], as in [`Fast`] |
+/// | `halve` | half the rate | needs [`Folding::AbovePassband`], as in [`LowLatency`] |
 /// | `halve, halve` | a quarter | the same |
 /// | `sharp` | simple ratios, up to 147 to 160 | needs [`Folding::Nowhere`], as in [`Full`] |
 /// | `halve, sharp` | a quarter | the same |
@@ -182,9 +183,9 @@ impl<const FROM: u32, const TO: u32, Q: Convert<FROM, TO>> fmt::Debug for Resamp
 /// [`Folding::Nowhere`]: crate::quality::Folding::Nowhere
 ///
 /// ```
-/// # use sincope::{Fast, convert};
+/// # use sincope::{LowLatency, convert};
 /// convert! {
-///     struct Mine: Fast;
+///     struct Mine: LowLatency;
 ///
 ///     96_000 => 48_000, halve;
 ///     192_000 => 96_000 => 48_000, halve, halve;
@@ -382,12 +383,12 @@ pub const fn ratio(from: u32, to: u32) -> (usize, usize) {
     ((to / a) as usize, (from / a) as usize)
 }
 
-convert!(Fast: 44_100 => 48_000);
-convert!(Fast: 48_000 => 44_100);
-convert!(Fast: 88_200 => 44_100, halve);
-convert!(Fast: 96_000 => 48_000, halve);
-convert!(Fast: 176_400 => 88_200 => 44_100, halve, halve);
-convert!(Fast: 192_000 => 96_000 => 48_000, halve, halve);
+convert!(LowLatency: 44_100 => 48_000);
+convert!(LowLatency: 48_000 => 44_100);
+convert!(LowLatency: 88_200 => 44_100, halve);
+convert!(LowLatency: 96_000 => 48_000, halve);
+convert!(LowLatency: 176_400 => 88_200 => 44_100, halve, halve);
+convert!(LowLatency: 192_000 => 96_000 => 48_000, halve, halve);
 
 convert!(Full: 44_100 => 48_000, sharp);
 convert!(Full: 48_000 => 44_100, sharp);
