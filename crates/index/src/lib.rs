@@ -24,7 +24,7 @@ use rusqlite::{
 
 /// Increase this whenever files would be read differently than before. The next
 /// scan then reads all of them again.
-const READER: i64 = 2;
+const READER: i64 = 3;
 
 /// Each entry takes the database one version further. Once released, never change
 /// one. Add another instead.
