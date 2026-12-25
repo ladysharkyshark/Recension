@@ -208,6 +208,14 @@ pub(crate) fn retag(file: &[u8], tags: &Tags, changed: &[String]) -> Result<Vec<
     let mut new = Vec::with_capacity(file.len() + 4096);
     tag.dump_to(&mut new, WriteOptions::new())?;
     new.extend(sound);
+    if !old_tag(sound).is_empty() {
+        // Otherwise, what's gone would still be in there.
+        let start = new.len() - 128;
+        let gone = changed
+            .iter()
+            .filter(|name| tags.named(name).next().is_none());
+        gone.for_each(|name| clear_old_field(&mut new[start..], name));
+    }
 
     let (after, _) = split(&new)?;
     let is_same = |(a, b): (&Frame, &Frame)| {
@@ -301,7 +309,13 @@ impl Stray<'_> {
 /// Finds ID3 tags in a FLAC file.
 pub(crate) fn stray(file: &[u8]) -> Result<Stray<'_>, Error> {
     let (start, rest) = split(file)?;
-    let end = &rest[rest.len().saturating_sub(128)..];
+    let end = old_tag(rest);
+    Ok(Stray { start, end })
+}
+
+/// Finds the old kind of tag at the end of a file. It's empty if there is none.
+fn old_tag(file: &[u8]) -> &[u8] {
+    let end = &file[file.len().saturating_sub(128)..];
     // Sound can look like this by accident. That it also has something like a year in
     // this place, and a clean title, is out of the question.
     let is_text = |byte: &u8| *byte == 0 || *byte >= b' ';
@@ -311,8 +325,29 @@ pub(crate) fn stray(file: &[u8]) -> Result<Stray<'_>, Error> {
         && end[93..97]
             .iter()
             .all(|byte| matches!(byte, 0 | b' ' | b'0'..=b'9'));
-    let end = if is_tag { end } else { &[] };
-    Ok(Stray { start, end })
+    if is_tag { end } else { &[] }
+}
+
+/// Removes a field from the old kind of tag. The others stay the way they are.
+fn clear_old_field(tag: &mut [u8], name: &str) {
+    // Where the comment ends early, the number comes after it.
+    let has_number = tag[125] == 0 && tag[126] != 0;
+    let place = match &*name.to_ascii_uppercase() {
+        "TITLE" => 3..33,
+        "ARTIST" => 33..63,
+        "ALBUM" => 63..93,
+        "DATE" => 93..97,
+        "COMMENT" if has_number => 97..125,
+        "COMMENT" => 97..127,
+        "TRACKNUMBER" if has_number => 126..127,
+        "GENRE" => {
+            // The number for no genre.
+            tag[127] = 255;
+            return;
+        }
+        _ => return,
+    };
+    tag[place].fill(0);
 }
 
 /// Reads the old kind of tag, which has a fixed place for everything.
