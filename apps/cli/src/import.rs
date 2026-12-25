@@ -14,7 +14,7 @@ use crate::output::{human, import as output};
 use crate::session::{Session, ask, is_yes, scan_progress};
 
 /// How much to do without asking.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     /// Everything, except for what isn't clear.
     Yes,
@@ -112,7 +112,7 @@ fn title(import: &Import, album: usize) -> String {
     printable(&import.albums[album].title())
 }
 
-fn progress(event: &Event) -> String {
+pub fn progress(event: &Event) -> String {
     match event {
         Event::Library(event) => format!("Library: {}", scan_progress(event)),
         Event::Reading(event) => scan_progress(event),
@@ -123,7 +123,7 @@ fn progress(event: &Event) -> String {
 }
 
 /// Reads a number that counts from 1, and returns the position.
-fn number(answer: &str, count: usize) -> Option<usize> {
+pub fn number(answer: &str, count: usize) -> Option<usize> {
     let number: usize = answer.parse().ok()?;
     (1..=count).contains(&number).then(|| number - 1)
 }

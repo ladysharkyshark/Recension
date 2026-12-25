@@ -110,6 +110,12 @@ pub enum InvalidName {
 }
 
 impl Album {
+    /// The song with this path in the library.
+    #[must_use]
+    pub fn song(&self, path: &Path) -> Option<usize> {
+        self.songs.iter().position(|song| song.path == path)
+    }
+
     /// Whether someone has to decide which release it is, or whether to use it. Until
     /// then, nothing from there is used.
     #[must_use]

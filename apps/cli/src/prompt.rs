@@ -18,6 +18,9 @@ const HELP: &str = "\
   m [ID]     find the releases of all albums that have none, or of one album
   r ID LINK  choose an album's release, with a link from MusicBrainz
   i FOLDER   bring new albums into the library, after asking
+  f WHAT     fix lyrics, cover, mbid or tags, after asking, like: f lyrics a12
+  e ID       change the tags of an album or a track, after asking
+  u          undo the last change of e or f
   y          update the lossy copy, after asking
   c          show the settings, or change one, like: c theme dark
   h          this list
@@ -39,6 +42,9 @@ struct Line {
 enum PromptCommand {
     #[command(flatten)]
     Shared(Command),
+    /// Undo the last change that `fix` or `edit` made
+    #[command(visible_alias = "u")]
+    Undo,
     /// List the commands
     #[command(visible_alias = "h")]
     Help,
@@ -68,19 +74,19 @@ pub fn run(session: &mut Session, out: &mut impl Write) -> anyhow::Result<()> {
         if words.is_empty() {
             continue;
         }
-        match Line::try_parse_from(words).map(|line| line.command) {
-            Ok(PromptCommand::Shared(command)) => {
-                if let Err(error) = session.run(command, out) {
-                    if crate::is_broken_pipe(&error) {
-                        return Err(error);
-                    }
-                    out.flush()?;
-                    eprintln!("{error}");
-                }
-            }
-            Ok(PromptCommand::Help) => out.write_all(HELP.as_bytes())?,
+        let result = match Line::try_parse_from(words).map(|line| line.command) {
+            Ok(PromptCommand::Shared(command)) => session.run(command, out),
+            Ok(PromptCommand::Undo) => session.undo(out),
+            Ok(PromptCommand::Help) => Ok(out.write_all(HELP.as_bytes())?),
             Ok(PromptCommand::Quit) => return Ok(()),
-            Err(error) => error.print()?,
+            Err(error) => Ok(error.print()?),
+        };
+        if let Err(error) = result {
+            if crate::is_broken_pipe(&error) {
+                return Err(error);
+            }
+            out.flush()?;
+            eprintln!("{error}");
         }
     }
 }
