@@ -4,7 +4,8 @@
 //! 2. Remember in the index that they're ready.
 //! 3. Copy them into a hidden folder in the library, and compare them.
 //! 4. Move the album that they replace to the trash, if there is one.
-//! 5. Rename them. A file that's already there is never replaced.
+//! 5. Rename them. A file that's already there is never replaced, unless only its tags
+//!    differ. Then its old version stays in the hidden folder until the album is done.
 //! 6. Remember in the index that the album is there.
 //! 7. Move the originals to the trash, if someone wants that.
 //!
@@ -86,8 +87,13 @@ pub struct Album {
     pub cover: Option<Arc<Vec<u8>>>,
     /// The new files, relative to the library.
     pub files: Vec<NewFile>,
-    /// The files that they replace, also relative to the library.
+    /// More new files, and what's in them.
+    pub written: Vec<(PathBuf, Arc<Vec<u8>>)>,
+    /// The files that they replace, also relative to the library. These go to the trash.
     pub replaced: Vec<(PathBuf, Stamp)>,
+    /// Songs in the library that get a new version with the same name and sound. The old
+    /// one doesn't go to the trash, because nothing gets lost.
+    pub retagged: Vec<(PathBuf, Stamp)>,
     /// What goes to the trash in the end.
     pub originals: Vec<(PathBuf, Stamp)>,
 }
@@ -286,16 +292,16 @@ impl<T: Target, P: Prepare> Run<'_, T, P> {
             path: path.clone(),
             stamp: *stamp,
         };
-        let new = album
-            .files
-            .iter()
-            .zip(stamps)
-            .map(|(file, stamp)| Arriving {
-                role: Role::New,
-                path: file.path.clone(),
-                stamp,
-            });
+        let files = album.files.iter().map(|file| &file.path);
+        let files = files.chain(album.written.iter().map(|(path, _)| path));
+        let new = files.zip(stamps).map(|(path, stamp)| Arriving {
+            role: Role::New,
+            path: path.clone(),
+            stamp,
+        });
         let old = album.replaced.iter().map(|old| arriving(Role::Old, old));
+        let retagged = album.retagged.iter();
+        let old = old.chain(retagged.map(|old| arriving(Role::Retagged, old)));
         let originals = album.originals.iter();
         let originals = originals.map(|original| arriving(Role::Original, original));
         Ok(Some(new.chain(old).chain(originals).collect()))
@@ -317,6 +323,9 @@ impl<T: Target, P: Prepare> Run<'_, T, P> {
             stamp.map_err(|error| format!("couldn't write to the work folder: {error}"))
         };
         let mut stamps = vec![Stamp::UNKNOWN; album.files.len()];
+        for (index, (_, content)) in album.written.iter().enumerate() {
+            stamps.push(write(album.files.len() + index, content)?);
+        }
         let mut songs = Vec::new();
         for (position, file) in album.files.iter().enumerate() {
             match file.content {
@@ -460,6 +469,9 @@ fn move_in(
                 let (from, to) = (&files[*position].path, prepared(number, *position));
                 library.rename(from, &to, false)
             }
+            Undo::Retag(position) => {
+                library.rename(&prepared(number, *position), &files[*position].path, true)
+            }
         };
         is_undone &= result.is_ok();
     }
@@ -489,6 +501,8 @@ struct Steps {
     missing: Vec<usize>,
     /// Old files that are still there.
     old: Vec<usize>,
+    /// Songs that still have their old tags.
+    retagged: HashMap<PathBuf, usize>,
     /// What the index should know about all new files, except for the stamp.
     records: Vec<(usize, Record)>,
 }
@@ -503,12 +517,13 @@ fn look(
 ) -> Result<Steps, String> {
     let old: HashMap<_, _> = files
         .iter()
-        .filter(|file| file.role == Role::Old)
+        .filter(|file| matches!(file.role, Role::Old | Role::Retagged))
         .map(|file| (&file.path, file.stamp))
         .collect();
     let mut steps = Steps {
         missing: Vec::new(),
         old: Vec::new(),
+        retagged: HashMap::new(),
         records: Vec::new(),
     };
     let mut present = HashSet::new();
@@ -524,7 +539,11 @@ fn look(
             let is_present = match state {
                 Some(state) if !is_old(state) => {
                     if !library.is_same(path, &mut work.open(&from)?)? {
-                        return Err(io::Error::other("there's another file with this name now"));
+                        return Err(io::Error::other(if old.contains_key(path) {
+                            "it has just been changed"
+                        } else {
+                            "there's another file with this name now"
+                        }));
                     }
                     true
                 }
@@ -548,11 +567,17 @@ fn look(
     }
     for (position, file) in files.iter().enumerate() {
         let path = &file.path;
-        if file.role != Role::Old || present.contains(path) {
+        if !matches!(file.role, Role::Old | Role::Retagged) || present.contains(path) {
             continue;
         }
         match library.stamp(path).map_err(|error| about(path, error))? {
-            Some(state) if is_same(state, file.stamp) => steps.old.push(position),
+            Some(state) if is_same(state, file.stamp) => {
+                if file.role == Role::Old {
+                    steps.old.push(position);
+                } else {
+                    steps.retagged.insert(path.clone(), position);
+                }
+            }
             Some(_) => return Err(about(path, "it has just been changed")),
             // It's in the trash already.
             None => {}
@@ -609,6 +634,8 @@ enum Undo {
     Restore(Trashed),
     /// This file has its final name.
     Rename(usize),
+    /// This song has its new tags. Its old version is in the hidden folder.
+    Retag(usize),
 }
 
 /// Exchanges the old files for the new ones.
@@ -628,12 +655,46 @@ fn rename(
     }
     for &position in &steps.missing {
         let path = &files[position].path;
+        if let Some(&old) = steps.retagged.get(path) {
+            retag(number, position, &files[old], old, library)
+                .map_err(|error| about(path, error))?;
+            undo.push(Undo::Retag(old));
+            continue;
+        }
         library
             .rename(&prepared(number, position), path, false)
             .map_err(|error| about(path, error))?;
         undo.push(Undo::Rename(position));
     }
     sync(library, &folders(files)).map_err(|error| error.to_string())
+}
+
+/// Puts the song at position `new` in the place of `old`, which goes into the hidden
+/// folder. There's a complete song with this name at any time.
+fn retag(
+    number: u32,
+    new: usize,
+    old: &Arriving,
+    old_position: usize,
+    library: &impl Target,
+) -> io::Result<()> {
+    let (new, kept) = (prepared(number, new), prepared(number, old_position));
+    if library.stamp(&kept)?.is_some() {
+        // An earlier attempt has stopped right after this. It's the same file.
+        library.delete(&kept)?;
+    }
+    library.link(&old.path, &kept)?;
+    // Copying the album can take a while. In the meantime, another program could have
+    // changed this song, and that wouldn't be in the trash.
+    if !library
+        .stamp(&kept)?
+        .is_some_and(|now| is_same(now, old.stamp))
+    {
+        return Err(io::Error::other("it has just been changed"));
+    }
+    // Some file systems have no permissions.
+    let _ = library.copy_permissions(&old.path, &new);
+    library.rename(&new, &old.path, true)
 }
 
 /// Moves the originals of an album to the trash, and forgets about it. Returns those
@@ -689,6 +750,7 @@ pub fn finish(
 
 /// Gives up on albums that [`finish`] can't finish. Their files that are already in the
 /// library go to the trash. If they replaced an album, that one is in the trash as well.
+/// Songs that only got new tags stay, with the old tags if they're still there.
 ///
 /// # Errors
 ///
@@ -697,7 +759,7 @@ pub fn give_up(index: &mut Index, work: &impl Target, library: &impl Target) -> 
     for (number, files) in index.arriving()? {
         let old: HashMap<_, _> = files
             .iter()
-            .filter(|file| file.role == Role::Old)
+            .filter(|file| matches!(file.role, Role::Old | Role::Retagged))
             .map(|file| (&file.path, file.stamp))
             .collect();
         for (position, file) in files.iter().enumerate() {
@@ -708,6 +770,8 @@ pub fn give_up(index: &mut Index, work: &impl Target, library: &impl Target) -> 
                 let Some(state) = library.stamp(&file.path)? else {
                     return Ok(());
                 };
+                let retagged = |it: &Arriving| it.role == Role::Retagged && it.path == file.path;
+                let retagged = files.iter().position(retagged);
                 let is_old = old
                     .get(&file.path)
                     .is_some_and(|&stamp| is_same(stamp, state));
@@ -717,7 +781,13 @@ pub fn give_up(index: &mut Index, work: &impl Target, library: &impl Target) -> 
                     && work.stamp(&from)?.is_some()
                     && library.is_same(&file.path, &mut work.open(&from)?)?
                 {
-                    library.trash(&file.path)?;
+                    let Some(retagged) = retagged else {
+                        return library.trash(&file.path).map(drop);
+                    };
+                    let kept = prepared(number, retagged);
+                    if library.stamp(&kept)?.is_some() {
+                        library.rename(&kept, &file.path, true)?;
+                    }
                 }
                 Ok(())
             };

@@ -56,6 +56,20 @@ pub trait Target {
     /// false.
     fn rename(&self, from: &Path, to: &Path, replace: bool) -> io::Result<()>;
 
+    /// Gives a file a second name, and creates the folder for it.
+    ///
+    /// # Errors
+    ///
+    /// If that's not possible, or if there's a file at `to`.
+    fn link(&self, from: &Path, to: &Path) -> io::Result<()>;
+
+    /// Lets the same people use `to` as `from`.
+    ///
+    /// # Errors
+    ///
+    /// If that's not possible.
+    fn copy_permissions(&self, from: &Path, to: &Path) -> io::Result<()>;
+
     /// Moves a file to the trash.
     ///
     /// # Errors
@@ -179,6 +193,17 @@ impl Target for Folder {
         } else {
             rename_new(&from, &to)
         }
+    }
+
+    fn link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let to = self.root.join(to);
+        fs::create_dir_all(to.parent().unwrap_or(&self.root))?;
+        fs::hard_link(self.root.join(from), to)
+    }
+
+    fn copy_permissions(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let permissions = fs::metadata(self.root.join(from))?.permissions();
+        fs::set_permissions(self.root.join(to), permissions)
     }
 
     fn trash(&self, file: &Path) -> io::Result<Trashed> {
