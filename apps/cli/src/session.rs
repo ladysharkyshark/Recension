@@ -253,8 +253,10 @@ impl Session {
             bail!("stopped early, but finished what it says above");
         }
         if !done.summary.failures.is_empty() {
-            let failed = count(done.summary.failures.len(), "album");
-            bail!("couldn't change {failed}, and left it the way it was");
+            let failed = done.summary.failures.len();
+            let them = if failed == 1 { "it" } else { "them" };
+            let failed = count(failed, "album");
+            bail!("couldn't change {failed}, and left {them} unchanged");
         }
         Ok(())
     }
