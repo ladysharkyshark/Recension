@@ -20,6 +20,8 @@ use libflac_sys::{
     FLAC__stream_decoder_set_md5_checking,
 };
 
+use md5::{Digest, Md5};
+
 use super::{Decode, Format};
 use crate::Error;
 
@@ -40,6 +42,8 @@ struct State {
     samples: Vec<f32>,
     /// Frames so far.
     decoded: u64,
+    /// Only there if the file has no checksum. libFLAC doesn't say what it would be.
+    md5: Option<Md5>,
     is_damaged: bool,
 }
 
@@ -62,6 +66,7 @@ impl Decoder {
             info: None,
             samples: Vec::new(),
             decoded: 0,
+            md5: None,
             is_damaged: false,
         })));
         // From here on, dropping this frees both.
@@ -109,6 +114,13 @@ impl Decoder {
             channels: u8::try_from(info.channels).expect("FLAC has at most 8"),
         };
         Ok(this)
+    }
+
+    /// The checksum of everything so far, if the file has none.
+    pub(super) fn missing_md5(&self) -> Option<[u8; 16]> {
+        // SAFETY: libFLAC isn't running, so nothing else uses the state.
+        let state = unsafe { self.state.as_ref() };
+        state.md5.clone().map(|md5| md5.finalize().into())
     }
 
     /// Checks everything that is only certain at the end.
@@ -238,6 +250,17 @@ unsafe extern "C" fn write(
         let samples = samples.map(|channel| (f64::from(channel[frame]) * scale) as f32);
         state.samples.extend(samples);
     }
+    if let Some(md5) = &mut state.md5 {
+        // Section 8.2 of RFC 9639: whole bytes, with the smallest one first.
+        let bytes = header.bits_per_sample.div_ceil(8) as usize;
+        let mut content = Vec::with_capacity(frames * count * bytes);
+        for frame in 0..frames {
+            for channel in &pointers[..count] {
+                content.extend(&channel[frame].to_le_bytes()[..bytes]);
+            }
+        }
+        md5.update(&content);
+    }
     state.decoded += u64::from(header.blocksize);
     FLAC__STREAM_DECODER_WRITE_STATUS_CONTINUE
 }
@@ -258,6 +281,7 @@ unsafe extern "C" fn metadata(
     if block.type_ == FLAC__METADATA_TYPE_STREAMINFO {
         // SAFETY: The type says which field of the union is valid.
         let info = unsafe { block.data.stream_info };
+        state.md5 = (info.md5sum == [0; 16]).then(Md5::new);
         state.info = Some(Info {
             sample_rate: info.sample_rate,
             channels: info.channels,

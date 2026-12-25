@@ -17,7 +17,7 @@ const AUDIO: Audio = Audio {
     bit_depth: Some(16),
     channels: 2,
     duration: Duration::from_secs(200),
-    md5: None,
+    md5: Some([1; 16]),
     has_picture: false,
     has_stray_id3: false,
 };
@@ -245,11 +245,18 @@ fn mentions_what_is_unusual() {
     let mut album = souvlaki();
     album.songs[0].audio.sample_rate = 32_000;
     album.songs[1] = song(2, &"la ".repeat(100), SOUVLAKI);
+    album.songs[1].audio.md5 = None;
     let plan = plan_for(&album, &library(&[], &[]), &Answers::default());
     assert_eq!(plan.problems, []);
     assert!(matches!(
         &plan.notes[..],
-        [Note::UnusualRate(_, 32_000), Note::Shortened(_)]
+        [
+            Note::UnusualRate(_, 32_000),
+            Note::Shortened(_),
+            Note::NewChecksums(1)
+        ]
     ));
     assert_eq!(plan.notes[0].to_string(), "1.flac stays at 32 kHz");
+    let checksum = "adds the audio checksum that 1 song lacked";
+    assert_eq!(plan.notes[2].to_string(), checksum);
 }

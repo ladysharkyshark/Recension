@@ -46,6 +46,24 @@ pub fn open(file: Vec<u8>) -> Result<Box<dyn Decode>, Error> {
     }
 }
 
+/// Decodes all of a file, to find out whether it's damaged. Its checksum has to be right,
+/// if it has one. If a FLAC file has none, this returns what it should be.
+///
+/// # Errors
+///
+/// If the file is damaged, or not a lossless format that we know.
+pub fn check(file: Vec<u8>) -> Result<Option<[u8; 16]>, Error> {
+    let mut samples = Vec::new();
+    if is_flac(&file) {
+        let mut decoder = flac::Decoder::new(file)?;
+        while decoder.read(&mut samples)? {}
+        return Ok(decoder.missing_md5());
+    }
+    let mut decoder = other::Decoder::new(file)?;
+    while decoder.read(&mut samples)? {}
+    Ok(None)
+}
+
 /// Some programs put ID3 tags in front, which don't belong there.
 fn is_flac(file: &[u8]) -> bool {
     let mut file = file;

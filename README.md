@@ -35,6 +35,9 @@ In the window, drop folders anywhere to get to the same steps, one page after th
 
 If something interrupts an import, the next one finishes it first.
 
+Every song is checked for damage first, and FLAC files without an audio checksum get one, so
+that damage can be noticed later.
+
 For the phone, songs become Opus files and covers become AVIF files:
 
 ```sh

@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use image::{ImageFormat, RgbImage};
+use recension_core::import::Note;
 use recension_core::names::DEFAULT_TEMPLATE;
 use recension_core::tags::Tags;
 use recension_core::track::Audio;
@@ -231,6 +232,23 @@ fn imports_an_album() {
     assert_eq!(library.albums().len(), 1);
     assert_eq!(library.tracks().len(), 3);
     assert_eq!(library.albums()[0].problems, []);
+}
+
+#[test]
+fn adds_missing_checksums() {
+    let setup = Setup::new();
+    let mut original = song("Alison", 44_100);
+    let md5 = original[26..].first_chunk_mut::<16>().unwrap();
+    let md5 = std::mem::take(md5);
+    setup.write("new/Album/0.flac", &original);
+    let import = setup.open();
+    let notes = &import.plan().albums[0].plan.notes;
+    assert_eq!(*notes, [Note::NewChecksums(1)]);
+    assert_eq!(run(&import).imported, [0]);
+    let (audio, _) = setup.new_song("Slowdive/(1993) Souvlaki/01 - Alison.flac");
+    assert_eq!(audio.md5, Some(md5));
+    let path = setup.folder.path().join("new/Album/0.flac");
+    assert_eq!(fs::read(path).unwrap(), original);
 }
 
 #[test]

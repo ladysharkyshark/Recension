@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use crate::library::{Album, Library};
 use crate::names::{MissingVariable, Naming, album_folder, comparable};
 use crate::tags::{Key, Tags};
-use crate::text::{fold, printable};
+use crate::text::{count, fold, printable};
 use crate::track::{Audio, Codec, Conversion};
 
 /// An album from outside of the library.
@@ -126,6 +126,8 @@ pub enum Note {
     Shortened(PathBuf),
     /// This keeps an unusual sample rate, because it can't be divided evenly.
     UnusualRate(PathBuf, u32),
+    /// This many songs get a checksum of their sound, because they have none.
+    NewChecksums(usize),
 }
 
 impl fmt::Display for Problem {
@@ -155,6 +157,10 @@ impl fmt::Display for Note {
                 show(song),
                 f64::from(*rate) / 1000.0
             ),
+            Self::NewChecksums(songs) => {
+                let songs = count(*songs, "song");
+                write!(f, "adds the audio checksum that {songs} lacked")
+            }
         }
     }
 }
@@ -242,6 +248,15 @@ pub fn plan(album: &NewAlbum, naming: &Naming, present: &Present<'_>, answers: &
     }
     if plan.files.len() < songs.len() || songs.is_empty() {
         return plan;
+    }
+    // Converted songs always get one.
+    let lacks_md5 = |song: &&NewSong| {
+        let audio = &song.audio;
+        audio.codec == Codec::Flac && audio.md5.is_none() && audio.conversion().is_none()
+    };
+    let new = songs.iter().filter(lacks_md5).count();
+    if new > 0 {
+        plan.notes.push(Note::NewChecksums(new));
     }
 
     choose_artist_folder(&mut plan, songs, present, answers);
