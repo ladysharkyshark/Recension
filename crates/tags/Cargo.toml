@@ -2,7 +2,7 @@
 name = "recension-tags"
 version = "0.0.0"
 edition = "2024"
-description = "Reads the tags and technical details of audio files"
+description = "Reads and writes the tags and technical details of audio files"
 repository = "https://github.com/ladysharkyshark/Recension"
 publish = false
 
@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 lofty = "0.26.0"
+ogg_pager = "0.8.0"
 recension-core = { path = "../core" }
 thiserror = "2.0.24"
 

@@ -6,13 +6,15 @@
 //!
 //! The format is described in [RFC 9639](https://www.rfc-editor.org/rfc/rfc9639.html).
 
-use std::io::{self, BufReader, Read, Seek};
+use std::borrow::Cow;
+use std::io::{self, BufReader, Cursor, Read, Seek};
 use std::time::Duration;
 
+use lofty::picture::PictureInformation;
 use recension_core::tags::{Entry, Tags};
 use recension_core::track::{Audio, Codec};
 
-use crate::{Contents, Error};
+use crate::{Contents, Error, comments, id3};
 
 /// How a FLAC file is broken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -30,6 +32,7 @@ pub enum Damage {
 }
 
 const STREAM_INFO: u8 = 0;
+const PADDING: u8 = 1;
 const COMMENTS: u8 = 4;
 const PICTURE: u8 = 6;
 /// The type of a [`PICTURE`], not of a block.
@@ -72,7 +75,7 @@ pub fn read<R: Read + Seek>(file: &mut BufReader<R>, size: u64) -> Result<Option
                     return Err(Damage::CutOff.into());
                 }
                 // There should only be one of these. If there are more, keep all.
-                parse_comments(&block, &mut entries);
+                add_comments(&block, &mut entries);
             }
             (Some(_), _) => {
                 has_picture |= kind == PICTURE;
@@ -230,51 +233,78 @@ fn stream_info(block: [u8; 34]) -> Result<Audio, Damage> {
     })
 }
 
-/// Section 8.6 of the RFC.
-///
-/// A block is the name of the encoder, the number of comments, and the comments.
-/// Every text has its size in front.
-fn parse_comments(block: &[u8], entries: &mut Vec<Entry>) {
-    let mut rest = block;
-    let count = sized(&mut rest).and_then(|_encoder| number(&mut rest));
-    for _ in 0..count.unwrap_or(0) {
-        let Some(comment) = sized(&mut rest) else {
-            // A size is wrong, so there is no telling where the next one starts.
-            entries.push(Entry::Malformed(rest.to_vec()));
-            return;
-        };
-        entries.push(parse_comment(comment));
-    }
+/// Reads a block with comments, and returns the name of the encoder.
+fn add_comments<'a>(block: &'a [u8], entries: &mut Vec<Entry>) -> &'a [u8] {
+    let comments = comments::parse(block);
+    entries.extend(comments.entries);
     // Some programs fill up the block with zeros.
-    if count.is_none() || rest.iter().any(|&byte| byte != 0) {
-        entries.push(Entry::Malformed(rest.to_vec()));
+    if comments.rest.iter().any(|&byte| byte != 0) {
+        entries.push(Entry::Malformed(comments.rest.to_vec()));
     }
+    comments.encoder
 }
 
-fn parse_comment(comment: &[u8]) -> Entry {
-    let parse = || {
-        let (name, value) = str::from_utf8(comment).ok()?.split_once('=')?;
-        let is_valid = !name.is_empty() && name.bytes().all(|b| matches!(b, 0x20..=0x7d));
-        is_valid.then(|| Entry::Field {
-            name: name.into(),
-            value: value.to_owned(),
-        })
-    };
-    parse().unwrap_or_else(|| Entry::Malformed(comment.to_vec()))
-}
+/// Replaces the comments of a FLAC file, and moves the pictures of a stray ID3 tag
+/// into the file proper. Returns `None` if this isn't FLAC.
+///
+/// The sound and all other metadata stay the way they are.
+pub(crate) fn retag(file: &[u8], tags: &Tags) -> Result<Option<Vec<u8>>, Error> {
+    /// Leaves room for a few more tags, so that other programs can add some without
+    /// writing the whole file again.
+    const ROOM: usize = 4096;
 
-/// Takes a size and that many bytes. If they aren't there, takes nothing.
-fn sized<'a>(bytes: &mut &'a [u8]) -> Option<&'a [u8]> {
-    let mut rest = *bytes;
-    let size = number(&mut rest)?;
-    let (text, rest) = rest.split_at_checked(size.try_into().ok()?)?;
-    *bytes = rest;
-    Some(text)
-}
+    let mut start = BufReader::new(Cursor::new(file));
+    if find_start(&mut start)?.is_none() {
+        return Ok(None);
+    }
+    let id3 = id3::stray(file)?;
 
-/// Takes a number. Unlike the rest of FLAC, comments are little-endian.
-fn number(bytes: &mut &[u8]) -> Option<u32> {
-    let (number, rest) = bytes.split_first_chunk()?;
-    *bytes = rest;
-    Some(u32::from_le_bytes(*number))
+    let mut rest = &file[start.stream_position()? as usize..];
+    let mut encoder = None;
+    let mut blocks = Vec::new();
+    loop {
+        let [first, length @ ..] = bytes::<4>(&mut rest)?;
+        let length = u32::from_be_bytes([0, length[0], length[1], length[2]]);
+        let (block, after) = rest
+            .split_at_checked(length as usize)
+            .ok_or(Damage::CutOff)?;
+        rest = after;
+        match first & 0x7f {
+            COMMENTS => encoder = encoder.or(Some(add_comments(block, &mut Vec::new()))),
+            PADDING => {}
+            kind => blocks.push((kind, Cow::Borrowed(block))),
+        }
+        if first & 0x80 != 0 {
+            break;
+        }
+    }
+
+    let pictures = id3.pictures().filter(|picture| {
+        let has_same = |(kind, block): &(u8, Cow<[u8]>)| {
+            *kind == PICTURE && self::picture(block).is_some_and(|(_, old)| old == picture.data())
+        };
+        !blocks.iter().any(has_same)
+    });
+    let pictures: Vec<_> = pictures
+        .map(|picture| picture.as_flac_bytes(PictureInformation::default(), false))
+        .collect();
+    let comments = comments::build(encoder.unwrap_or_default(), tags.entries())?;
+    // The description of the sound has to stay in front.
+    blocks.insert(1.min(blocks.len()), (COMMENTS, comments.into()));
+    blocks.extend(pictures.into_iter().map(|block| (PICTURE, block.into())));
+    blocks.push((PADDING, vec![0; ROOM].into()));
+
+    let mut new = Vec::with_capacity(file.len() + 2 * ROOM);
+    new.extend(b"fLaC");
+    for (index, (kind, block)) in blocks.iter().enumerate() {
+        let last = u8::from(index == blocks.len() - 1) << 7;
+        if block.len() >= 1 << 24 {
+            return Err(Error::Unsupported("the tags are too large"));
+        }
+        new.push(kind | last);
+        new.extend(&(block.len() as u32).to_be_bytes()[1..]);
+        new.extend(&**block);
+    }
+    new.extend(&rest[..rest.len() - id3.end.len()]);
+    Ok(Some(new))
 }
