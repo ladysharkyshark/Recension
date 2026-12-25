@@ -1,6 +1,8 @@
 //! Runs commands.
 
+use std::collections::BTreeSet;
 use std::io::{self, IsTerminal, Write};
+use std::slice;
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 
@@ -8,14 +10,16 @@ use anyhow::{Context, bail};
 use recension_engine::config::{Config, Folders};
 use recension_engine::core::library::{Filter, Library};
 use recension_engine::core::problem::ProblemKind;
-use recension_engine::core::text::printable;
+use recension_engine::core::text::{count, printable};
+use recension_engine::edit::{Done, History};
 use recension_engine::lossy::run;
 use recension_engine::matching;
 use recension_engine::scan::{Event, Options, Summary};
 use recension_engine::{Engine, Running};
 
-use crate::command::{Command, Id};
-use crate::import::{self, Mode};
+use crate::command::{Command, FIXABLE, Id, Target};
+use crate::edit::{self, Wishes};
+use crate::import;
 use crate::interrupt::Interrupt;
 use crate::output::{human, json};
 
@@ -29,6 +33,7 @@ pub struct Session {
     engine: Engine,
     interrupt: Interrupt,
     library: Option<Library>,
+    history: History,
 }
 
 impl Session {
@@ -40,6 +45,7 @@ impl Session {
             folders,
             interrupt,
             library: None,
+            history: History::default(),
         })
     }
 
@@ -120,8 +126,7 @@ impl Session {
             Command::Sync { dry_run, yes } => self.sync(dry_run, yes, out)?,
             Command::Import {
                 folder,
-                dry_run,
-                yes,
+                care,
                 tags,
                 remove_tag,
                 give_up,
@@ -133,21 +138,98 @@ impl Session {
                     return Ok(());
                 }
                 let folder = self.folders.expand(folder.join(" ").into());
-                let mode = if dry_run {
-                    Mode::Show
-                } else if yes {
-                    Mode::Yes
-                } else {
-                    Mode::Ask
+                import::run(self, folder, care.mode(), tags, &remove_tag, out)?;
+            }
+            Command::Fix {
+                targets,
+                keep,
+                tags,
+                care,
+            } => {
+                self.library()?;
+                let library = self.library.as_ref().expect("it was just loaded");
+                let mut kinds = BTreeSet::new();
+                let mut albums = Vec::new();
+                for target in targets {
+                    match target {
+                        Target::Problem(kind) => drop(kinds.insert(kind)),
+                        Target::Album(album) if album < library.albums().len() => {
+                            albums.push(album);
+                        }
+                        Target::Album(album) => bail!("there is no {}", Id::Album(album)),
+                    }
+                }
+                if albums.is_empty() {
+                    let found = kinds.iter().flat_map(|&kind| {
+                        let problem = Some(kind);
+                        library.find(Filter { text: "", problem }).albums
+                    });
+                    albums = found.collect::<BTreeSet<_>>().into_iter().collect();
+                }
+                if kinds.is_empty() {
+                    kinds.extend(FIXABLE);
+                }
+                if albums.is_empty() {
+                    writeln!(out, "There's nothing to fix.")?;
+                    return Ok(());
+                }
+                let running = self.engine.open_edit(library, &albums, kinds);
+                self.library = None;
+                let done = edit::fix(self, running, care.mode(), tags, &keep, out)?;
+                self.changed(done)?;
+            }
+            Command::Edit {
+                ids,
+                set,
+                remove,
+                lyrics,
+                remove_lyrics,
+                cover,
+                care,
+            } => {
+                self.library()?;
+                let library = self.library.as_ref().expect("it was just loaded");
+                let mut albums = BTreeSet::new();
+                let mut songs = Vec::new();
+                for id in ids {
+                    let tracks = match id {
+                        Id::Album(album) => library.albums().get(album).map(|album| {
+                            let tracks = album.tracks.clone();
+                            &library.tracks()[tracks]
+                        }),
+                        Id::Track(track) => library.tracks().get(track).map(slice::from_ref),
+                    };
+                    let tracks = tracks.with_context(|| format!("there is no {id}"))?;
+                    albums.extend(tracks.iter().map(|track| track.album));
+                    songs.extend(tracks.iter().map(|track| track.track.path.clone()));
+                }
+                let albums: Vec<_> = albums.into_iter().collect();
+                let running = self.engine.open_edit(library, &albums, BTreeSet::new());
+                self.library = None;
+                let file = |words: Vec<String>| {
+                    let path = (!words.is_empty()).then(|| words.join(" ").into());
+                    path.map(|path| self.folders.expand(path))
                 };
-                import::run(self, folder, mode, tags, &remove_tag, out)?;
+                let wishes = Wishes {
+                    set,
+                    remove,
+                    lyrics: file(lyrics),
+                    remove_lyrics,
+                    cover: file(cover),
+                };
+                let done = edit::edit(self, running, &songs, &wishes, care.mode(), out)?;
+                self.changed(done)?;
             }
             Command::Config { change } => {
                 if let Some(change) = change {
                     let file = self.folders.config_file();
                     self.config = Config::change(&file, &self.folders, &change.into())?;
+                    let library = self.engine.config().library.clone();
                     self.engine = Engine::new(self.config.clone())?;
                     self.library = None;
+                    if self.config.library != library {
+                        self.history = History::default();
+                    }
                 }
                 human::settings(out, &self.config)?;
             }
@@ -161,6 +243,49 @@ impl Session {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Remembers how to undo a change, even if it only worked for some albums.
+    fn changed(&mut self, done: Done) -> anyhow::Result<()> {
+        self.history.add(done.undo);
+        if done.summary.cancelled {
+            bail!("stopped early, but finished what it says above");
+        }
+        if !done.summary.failures.is_empty() {
+            let failed = done.summary.failures.len();
+            let them = if failed == 1 { "it" } else { "them" };
+            let failed = count(failed, "album");
+            bail!("couldn't change {failed}, and left {them} unchanged");
+        }
+        Ok(())
+    }
+
+    /// Takes back the last change.
+    pub fn undo(&mut self, out: &mut impl Write) -> anyhow::Result<()> {
+        let Some(undo) = self.history.last() else {
+            bail!("there's nothing to undo");
+        };
+        let titles: Vec<_> = undo.titles().map(printable).collect();
+        self.library = None;
+        let describe = |_: &recension_engine::import::run::Event| "Undoing".to_owned();
+        let done = self.wait(self.engine.undo(undo), describe)?;
+        if done.summary.cancelled {
+            // Whatever has changed doesn't fit anymore, and the engine sees that.
+            writeln!(out, "Stopped early.")?;
+        }
+        for &album in &done.summary.imported {
+            writeln!(out, "Undid the changes to {}", titles[album])?;
+        }
+        for (album, error) in &done.summary.failures {
+            let error = printable(error);
+            writeln!(
+                out,
+                "Couldn't undo the changes to {}: {error}",
+                titles[*album]
+            )?;
+        }
+        self.history.undone(&done);
         Ok(())
     }
 

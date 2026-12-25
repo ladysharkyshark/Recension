@@ -571,3 +571,109 @@ fn explains_what_it_cannot_import() {
     let out = home.ask(&["import", "--give-up"]);
     assert_eq!(out, "Nothing is left of the interrupted import.\n");
 }
+
+/// The tags of a song, in the order of the file.
+fn tags(home: &Home, id: &str) -> String {
+    home.ask(&["show", id])
+}
+
+#[test]
+fn fixes_after_asking() {
+    let home = homogenic();
+    let samples = [100, -100].repeat(44_100);
+    for (index, title) in ["Hunter", "Jóga"].iter().enumerate() {
+        let tags = [
+            format!("TITLE={title}"),
+            format!("TRACKNUMBER={}", index + 1),
+            "ARTIST=Bjork".to_owned(),
+            "ALBUM=Homogenic".to_owned(),
+        ];
+        let tags = tags.into_iter().chain([format!(
+            "MUSICBRAINZ_RELEASEGROUPID={}",
+            recension_testkit::musicbrainz::GROUP
+        )]);
+        let song = Flac::default().comments(tags).sound(&samples);
+        home.write(&format!("music/H/{}.flac", index + 1), &song.build());
+    }
+    let song = home.path().join("music/H/1.flac");
+    let before = fs::read(&song).unwrap();
+    home.ask(&["scan"]);
+
+    let plan = home.ask(&["fix", "mbid", "--dry-run"]);
+    assert!(plan.contains("tag    ARTIST: Bjork → Björk\n"), "{plan}");
+    assert!(plan.contains("release  1997-09-22, US"), "{plan}");
+    assert!(!plan.contains('\x1b'), "{plan}");
+    assert!(
+        plan.ends_with("\n1 album to change: new tags for 2 songs\n"),
+        "{plan}"
+    );
+    let kept = home.ask(&["fix", "mbid", "a1", "-n", "--keep", "artist", "--tags"]);
+    assert!(!kept.contains("tag    ARTIST:"), "{kept}");
+    assert!(kept.contains("MEDIA: - → CD\n"), "{kept}");
+    let (_, errors) = home.type_in("f mbid\nn\n");
+    assert_eq!(errors, "nothing changed\n");
+    assert_eq!(fs::read(&song).unwrap(), before);
+
+    // Take the other edition instead, and go back.
+    let (out, errors) = home.type_in("f mbid a1\n1\n2\ny\na -p mbid\nu\nu\n");
+    assert_eq!(errors, "there's nothing to undo\n", "{out}");
+    assert!(out.contains("Changed Homogenic\n"), "{out}");
+    assert!(out.ends_with("Undid the changes to Homogenic\n"), "{out}");
+    assert!(tags(&home, "t1").contains("Bjork"));
+
+    let out = home.ask(&["fix", "mbid", "--yes"]);
+    assert!(out.ends_with("Changed Homogenic\n"), "{out}");
+    assert!(tags(&home, "t1").contains(FIRST));
+    let out = home.ask(&["fix", "mbid"]);
+    assert!(out.ends_with("There's nothing to change.\n"), "{out}");
+    assert_eq!(home.ask(&["fix", "tags"]), "There's nothing to fix.\n");
+    assert!(home.fail(&["fix", "format"]).contains("lyrics, cover"));
+    assert!(home.fail(&["fix", "a9"]).contains("there is no a9"));
+}
+
+#[test]
+fn edits_tags_lyrics_and_covers() {
+    let home = new_music();
+    home.ask(&["import", "--yes", "~/new music"]);
+    let library = home.json(&["tracks", "hunter", "--json"]);
+    let song = library["tracks"][0]["id"].as_str().unwrap();
+
+    let genres = ["--set", "GENRE=Trip hop", "--set", "GENRE=Pop"];
+    let changes = [&["edit", song, "--remove", "comment", "-y"], &genres[..]].concat();
+    let out = home.ask(&changes);
+    assert!(out.contains("GENRE: - → Trip hop; Pop\n"), "{out}");
+    assert!(
+        out.contains("COMMENT: from example.com → removed\n"),
+        "{out}"
+    );
+    assert!(out.ends_with("Changed Homogenic\n"), "{out}");
+
+    let (out, errors) = home.type_in(&format!(
+        "e {song}\nGENRE+=Dream pop\nA\u{e4}=1\nCOMMENT=mine\ny\n"
+    ));
+    assert_eq!(errors, "", "{out}");
+    assert!(out.contains("GENRE: Trip hop; Pop → Trip hop; Pop; Dream pop"));
+    assert!(out.contains("a tag can't have the name"), "{out}");
+    let shown = tags(&home, song);
+    assert!(
+        shown.contains("Dream pop") && shown.contains("mine"),
+        "{shown}"
+    );
+
+    home.write("my lyrics.lrc", b"[00:00.20]My own");
+    let input = format!("e {song} -y --lyrics ~/my lyrics.lrc\nu\n");
+    let (out, errors) = home.type_in(&input);
+    assert_eq!(errors, "", "{out}");
+    let file = "Björk/Homogenic/01 - Hunter.lrc";
+    assert!(out.contains(&format!("   trash  {file}\n   new    {file}\n")));
+    let lyrics = home.path().join("music").join(file);
+    assert_eq!(fs::read(lyrics).unwrap(), b"[00:00.10]Hunter");
+    let album = home.json(&["albums", "homogenic", "--json"]);
+    let album = album["albums"][0]["id"].as_str().unwrap();
+    let error = home.fail(&["edit", album, "-y", "--lyrics", "~/my lyrics.lrc"]);
+    assert!(error.contains("a single track"), "{error}");
+    let error = home.fail(&["edit", album, "-y", "--cover", "~/my lyrics.lrc"]);
+    assert!(error.contains("my lyrics.lrc"), "{error}");
+    let out = home.ask(&["edit", album, "-y", "--cover", "~/new music/cover.png"]);
+    assert!(out.contains("trash  Björk/Homogenic/cover.png"), "{out}");
+}

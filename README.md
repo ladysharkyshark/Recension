@@ -6,9 +6,9 @@ A music library manager in Rust, with a GUI and a CLI over one shared engine. Ea
 
 ## Trying it
 
-It can scan a library, show what's missing, find releases on MusicBrainz, import new
-albums, and make a small copy for a phone.
-It doesn't change any music that's in the library already, unless you replace an album.
+It can scan a library, show what's missing and fix it, find releases on MusicBrainz, import
+new albums, and make a small copy for a phone.
+Before it changes anything in the library, it shows every tag and file, and asks.
 
 ```sh
 cargo install --path apps/cli
@@ -39,6 +39,18 @@ If something interrupts an import, the next one finishes it first.
 Every song is checked for damage first, and FLAC files without an audio checksum get one, so
 that damage can be noticed later.
 
+Albums in the library can be fixed and edited:
+
+```sh
+recension fix lyrics --dry-run             # shows what it finds for all songs without lyrics
+recension fix cover mbid a12               # only these problems of one album
+recension edit a12                         # shows its tags, and asks for changes
+recension edit t345 --set "GENRE=Shoegaze" --lyrics ~/song.lrc
+```
+
+The sound stays the same, and old covers and lyrics files go to the trash. At the prompt, `u`
+undoes the last change, until you quit.
+
 For the phone, songs become Opus files and covers become AVIF files:
 
 ```sh
@@ -66,7 +78,7 @@ recension release a12 https://musicbrainz.org/release/…
 In the window, "MusicBrainz IDs" lists the albums without one. "Change the release" on an
 album compares its editions, and shows which tags would change.
 
-It remembers the releases, but doesn't write them into the files yet. For this it sends
+It remembers the releases, and `recension fix mbid` writes their tags. For this it sends
 titles, artists, barcodes, track lengths and release IDs to MusicBrainz.
 
 The settings are in `~/.config/recension/config.toml`. You can edit that file, or use the
