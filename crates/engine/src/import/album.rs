@@ -202,7 +202,14 @@ impl Album {
     /// What the release says about the song at this position.
     fn fields(&self, song: usize) -> Vec<Field> {
         let Some(candidate) = self.candidate() else {
-            return Vec::new();
+            // Without this one, albums can't be named. It's the artist of all songs.
+            let has_artist = self.songs[song].tags.first(Key::AlbumArtist).is_some();
+            let artist = self.files.artist.iter().filter(|_| !has_artist);
+            let field = artist.map(|artist| Field {
+                name: "ALBUMARTIST",
+                values: vec![artist.clone()],
+            });
+            return field.collect();
         };
         let mut pairs = candidate.comparison.pairs.iter();
         let place = pairs.find(|pair| pair.song == song).map(|pair| pair.track);

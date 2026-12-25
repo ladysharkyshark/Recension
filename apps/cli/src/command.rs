@@ -3,7 +3,7 @@
 use std::str::FromStr;
 
 use clap::builder::{PossibleValuesParser, TypedValueParser};
-use clap::{Args, Subcommand};
+use clap::{ArgAction, Args, Subcommand};
 use recension_engine::config::{Change, FirstPage, Theme};
 use recension_engine::core::problem::ProblemKind;
 use recension_engine::matching::Link;
@@ -48,6 +48,30 @@ pub enum Command {
         /// Don't ask, unless something looks wrong
         #[arg(long, short, conflicts_with = "dry_run")]
         yes: bool,
+    },
+    /// Bring new albums into the library
+    ///
+    /// This finds their releases, credits, lyrics and covers, asks about what isn't
+    /// clear, and shows every new file before doing anything. The new files are in the
+    /// library, and yours stay as they are.
+    #[command(visible_alias = "i")]
+    Import {
+        /// A folder with new music. It can have several albums in it
+        // The prompt splits it at spaces.
+        #[arg(value_name = "FOLDER", required_unless_present = "give_up")]
+        folder: Vec<String>,
+        /// Only show what would happen
+        #[arg(long, short = 'n')]
+        dry_run: bool,
+        /// Don't ask. Leaves out albums that aren't clear
+        #[arg(long, short, conflicts_with = "dry_run")]
+        yes: bool,
+        /// Show all new tags, not only those that replace others
+        #[arg(long)]
+        tags: bool,
+        /// Undo an interrupted import that can't be finished
+        #[arg(long, conflicts_with_all = ["folder", "dry_run", "yes", "tags"])]
+        give_up: bool,
     },
     /// Find out which MusicBrainz releases albums are
     ///
@@ -124,6 +148,19 @@ pub enum ConfigChange {
         #[arg(value_name = "KBIT/S")]
         bitrate: u16,
     },
+    /// Set how imported songs are named
+    NameTemplate {
+        /// Like $AlbumArtist/{($OriginalReleaseYear) }$AlbumTitle/$TrackPosition -
+        /// $TrackTitle. What's in braces is left out if the song doesn't have it
+        // The prompt splits it at spaces.
+        #[arg(required = true, value_name = "TEMPLATE")]
+        template: Vec<String>,
+    },
+    /// Set whether imported files go to the trash afterwards
+    TrashOriginals {
+        #[arg(action = ArgAction::Set, value_name = "true OR false")]
+        trash: bool,
+    },
     /// Set the countries whose releases to prefer if several fit equally well
     Countries {
         /// Two-letter codes like US or JP. XW is the whole world. Without any, the
@@ -145,6 +182,8 @@ impl From<ConfigChange> for Change {
             ConfigChange::Theme { theme } => Self::Theme(theme),
             ConfigChange::LossyCopy { folder } => Self::LossyCopy(folder.join(" ").into()),
             ConfigChange::LossyBitrate { bitrate } => Self::LossyBitrate(bitrate),
+            ConfigChange::NameTemplate { template } => Self::NameTemplate(template.join(" ")),
+            ConfigChange::TrashOriginals { trash } => Self::TrashOriginals(trash),
             ConfigChange::Countries { countries } => Self::Countries(countries),
         }
     }

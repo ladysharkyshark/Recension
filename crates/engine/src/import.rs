@@ -626,7 +626,12 @@ impl Folders<'_> {
         let songs = songs.collect();
         let cover = self.cover(album, tracks, &mut warnings);
         Album {
-            folder: self.root.join(&album.folder),
+            folder: if album.folder.as_os_str().is_empty() {
+                // Joining an empty path would add a slash.
+                self.root.to_owned()
+            } else {
+                self.root.join(&album.folder)
+            },
             songs,
             files: Described::new(tracks.iter().map(|track| &track.track)),
             matches: Matches {
