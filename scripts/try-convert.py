@@ -7,8 +7,9 @@ The albums are only read. Everything else happens in WORK_FOLDER, which must not
 yet. Needs `flac` and `metaflac`, and nothing goes online.
 
 1. Convert all albums, and compare tags, pictures and lengths with the originals.
-2. Do it again from the start, but kill the program at random moments. Each time, make
-   sure that every original is still there, either in the library or in the trash.
+2. Do it again from the start, but kill the program at random moments, and just when the
+   files of an album are being exchanged. Each time, make sure that every original is
+   still there, either in the library or in the trash.
 3. Compare the libraries.
 """
 
@@ -17,6 +18,7 @@ import json
 import os
 import random
 import shutil
+import sqlite3
 import subprocess
 import sys
 import time
@@ -48,6 +50,16 @@ def about(path):
     picture = hashlib.sha256(metaflac(path, "--export-picture-to=-")).hexdigest()
     samples, rate = metaflac(path, "--show-total-samples", "--show-sample-rate").split()
     return tags, picture, int(samples) / int(rate)
+
+
+def count(folder):
+    return len(os.listdir(folder)) if folder.exists() else 0
+
+
+def has_unfinished(database):
+    tables = "SELECT 1 FROM sqlite_schema WHERE name = 'arriving'"
+    return database.execute(tables).fetchone() and database.execute(
+        "SELECT 1 FROM arriving").fetchone()
 
 
 def main():
@@ -123,19 +135,33 @@ def main():
     size[0] = sum(path.stat().st_size for path in (first / trash).rglob("*") if path.is_file())
     print(f"The originals have {size[0] / 1e6:.0f} MB, the new FLAC files {size[1] / 1e6:.0f} MB.")
 
-    kills = 0
+    kills = halfway = 0
     for number in range(ROUNDS):
         second = home(f"killed-{number}")
-        for _ in range(KILLS):
+        for turn in range(KILLS):
+            seen = count(second / trash)
             process = convert(second)
-            try:
+            if turn % 2:
+                # Exchanging the files of an album takes only a moment, so wait for it.
+                while process.poll() is None and count(second / trash) == seen:
+                    time.sleep(0.0002)
+            else:
                 # Each one continues where the last one stopped, so most should be short.
-                process.wait(timeout=random.uniform(0, duration / 4))
+                try:
+                    process.wait(timeout=random.uniform(0, duration / 4))
+                except subprocess.TimeoutExpired:
+                    pass
+            if process.poll() is not None:
                 break  # It was done before we could stop it.
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+            process.kill()
+            process.wait()
             kills += 1
+            # Then the index still has a list of files to exchange.
+            index = second / ".local/share/recension/index.db"
+            if index.exists():
+                with sqlite3.connect(index) as database:
+                    if has_unfinished(database):
+                        halfway += 1
             there = set(files(second / "music").values())
             in_trash = set(files(second / trash).values()) if (second / trash).exists() else set()
             gone = set(before.values()) - there - in_trash
@@ -155,8 +181,9 @@ def main():
         if not problems:
             # These take a lot of space.
             shutil.rmtree(second)
-    if kills == 0:
-        problems.append("it was never killed, so this didn't test any interruption")
+    print(f"{kills} kills, {halfway} of them while an album was on its way.")
+    if halfway == 0:
+        problems.append("it was never killed while an album was on its way")
 
     for problem in problems:
         print(f"PROBLEM: {problem}")
