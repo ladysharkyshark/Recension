@@ -173,6 +173,8 @@ fn song(title: &str, sample_rate: u32) -> Vec<u8> {
         "ALBUMARTIST=Slowdive".to_owned(),
         "ARTIST=Slowdive".to_owned(),
         "COMMENT=mine".to_owned(),
+        format!("Bpm={}", 100 + number),
+        "YEAR=2001".to_owned(),
     ];
     let song = Flac {
         sample_rate,
@@ -338,9 +340,11 @@ fn keeps_what_someone_wants_to_keep() {
     assert_eq!(tags.first(Key::Title), Some("Bonus"));
     assert_eq!(tags.first(Key::OriginalDate), Some("1993"));
 
-    let before = album.changes(0);
+    let mut before = album.changes(0);
     assert!(before.iter().any(|change| change.name == "DATE"));
     album.kept.insert((0, "DATE"));
+    // The year is only outdated if there's a new date.
+    before.retain(|change| change.name != "YEAR");
     assert_eq!(album.changes(0), before);
     assert_eq!(album.tags(0).first(Key::Date), None);
     assert_eq!(album.tags(1).first(Key::Date), Some("1993"));
@@ -352,6 +356,40 @@ fn keeps_what_someone_wants_to_keep() {
     album.choose(japan);
     assert_eq!(album.tags(0).first(Key::AlbumId), Some(SOUVLAKI_JP));
     assert_eq!(import.plan().albums[0].status, Status::Ready);
+}
+
+#[test]
+fn removes_what_someone_does_not_want() {
+    let setup = Setup::new();
+    let mut import = setup.open();
+    let album = &mut import.albums[0];
+    let leftovers = |album: &Album| -> Vec<_> {
+        let leftovers = album.leftovers().into_iter();
+        leftovers.map(|it| format!("{}: {it}", it.name)).collect()
+    };
+    let expected = ["COMMENT: mine", "BPM: 101 and 2 other values"];
+    assert_eq!(leftovers(album), expected);
+    // Nobody can remove the title.
+    album.removed = ["BPM", "TITLE", "DATE"].map(str::to_owned).into();
+    assert_eq!(leftovers(album), expected);
+    // Without a new date, the year isn't outdated.
+    album.kept.insert((1, "DATE"));
+    assert_eq!(leftovers(album).last().unwrap(), "YEAR: 2001");
+    assert_eq!(album.tags(1).named("YEAR").next(), Some("2001"));
+
+    assert_eq!(run(&import).imported, [0]);
+    let (_, tags) = setup.new_song("Slowdive/(1993) Souvlaki/01 - Alison.flac");
+    assert_eq!(tags.named("BPM").next(), None);
+    assert_eq!(tags.named("YEAR").next(), None);
+    assert_eq!(tags.named("COMMENT").next(), Some("mine"));
+    assert_eq!(tags.first(Key::Title), Some("Alison"));
+    assert_eq!(tags.first(Key::Date), Some("1993"));
+
+    // Without a release, everything is left over.
+    let album = &mut import.albums[0];
+    album.choose(None);
+    let names: Vec<_> = album.leftovers().into_iter().map(|it| it.name).collect();
+    assert_eq!(names, ["COMMENT", "BPM", "YEAR"]);
 }
 
 #[test]

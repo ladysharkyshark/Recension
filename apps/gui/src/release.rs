@@ -706,7 +706,7 @@ pub fn render_candidate(
         .child(heading("Tags that would change"))
         .children(changes.iter().map(|change| {
             let (name, now) = (change.name, change.now.as_deref());
-            render_change(name.into(), name, now, &change.after, cx)
+            render_change(name.into(), name.into(), now, &change.after, cx)
         }))
 }
 
@@ -774,7 +774,7 @@ fn render_line(index: usize, line: &Line, cx: &Context<MainWindow>) -> impl Into
 /// A tag before and after.
 pub fn render_change(
     id: ElementId,
-    name: &'static str,
+    name: SharedString,
     now: Option<&str>,
     after: &str,
     cx: &Context<MainWindow>,
@@ -789,7 +789,14 @@ pub fn render_change(
         .gap_3()
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(div().w(px(130.)).flex_none().text_color(muted).child(name))
+        .child(
+            div()
+                .w(px(130.))
+                .flex_none()
+                .truncate()
+                .text_color(muted)
+                .child(name),
+        )
         .child(
             div()
                 .flex_1()

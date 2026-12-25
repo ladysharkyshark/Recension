@@ -497,10 +497,18 @@ fn imports_after_asking() {
         !plan.contains("BARCODE") && !plan.contains("MEDIA"),
         "{plan}"
     );
+    assert!(
+        plan.contains("keep   COMMENT: from example.com\n"),
+        "{plan}"
+    );
     assert!(plan.contains("rip.log\n"), "{plan}");
     assert!(plan.contains("1 album to import: 5 new files"), "{plan}");
     let all = home.ask(&["import", "--dry-run", "--tags", "~/new music"]);
     assert!(all.contains("tag    MEDIA: - → CD\n"), "{all}");
+    let removed = ["import", "-n", "--remove-tag", "comment", "~/new music"];
+    let removed = home.ask(&removed);
+    let line = "tag    COMMENT: from example.com → removed\n";
+    assert!(removed.contains(line), "{removed}");
 
     let (_, errors) = home.type_in("i ~/new music\nn\n");
     assert_eq!(errors, "nothing changed\n");

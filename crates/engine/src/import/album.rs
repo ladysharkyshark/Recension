@@ -7,12 +7,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use recension_core::import::{self, Answers, NewAlbum, NewSong};
-use recension_core::tags::{Key, Tags};
+use recension_core::tags::{Entry, Key, Tags};
+use recension_core::text::count;
 use recension_core::track::{Audio, Codec};
 use recension_index::Stamp;
 use recension_match::compare::Place;
 use recension_match::pick::{Candidate, Verdict};
-use recension_match::tags::{Change, Field, apply, changes, fields};
+use recension_match::tags::{Change, Field, apply, changes, fields, outdated};
 use recension_match::{Credits, Files, Matches};
 
 /// These tags are about the whole album, so songs that aren't on the release get them
@@ -36,6 +37,16 @@ const ALBUM_TAGS: &[&str] = &[
     "RELEASESTATUS",
     "RELEASETYPE",
     "TOTALDISCS",
+];
+
+/// Without these tags, albums have no name or order, so nobody can remove them.
+const ESSENTIAL_TAGS: &[&str] = &[
+    "ALBUM",
+    "ALBUMARTIST",
+    "ARTIST",
+    "DISCNUMBER",
+    "TITLE",
+    "TRACKNUMBER",
 ];
 
 /// An album outside of the library.
@@ -64,6 +75,8 @@ pub struct Album {
     pub unanswered: Vec<String>,
     /// Tags that shouldn't change, by the position of the song.
     pub kept: BTreeSet<(usize, &'static str)>,
+    /// The names of [`leftovers`](Self::leftovers) that should go, in uppercase.
+    pub removed: BTreeSet<String>,
     /// What someone decided about its place in the library.
     pub answers: Answers,
     /// Whether to leave this one out.
@@ -85,6 +98,15 @@ pub struct Song {
     pub lyrics_files: Vec<(PathBuf, Stamp)>,
     /// The lyrics it gets.
     pub lyrics: Lyrics,
+}
+
+/// A tag that the release says nothing about, in all songs that have it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Leftover {
+    /// The name in uppercase, such as `COMMENT`.
+    pub name: String,
+    /// Its different values.
+    pub values: Vec<String>,
 }
 
 /// The lyrics that a song gets.
@@ -147,6 +169,17 @@ impl fmt::Display for Question {
             Self::Place(import::Question::ArtistFolder { .. }) => {
                 f.write_str("the artist already has a folder with another name")
             }
+        }
+    }
+}
+
+/// Its first value, and how many others there are.
+impl fmt::Display for Leftover {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.values.first().map_or("", String::as_str))?;
+        match self.values.len() {
+            0 | 1 => Ok(()),
+            values => write!(f, " and {}", count(values - 1, "other value")),
         }
     }
 }
@@ -237,7 +270,49 @@ impl Album {
     pub fn changes(&self, song: usize) -> Vec<Change> {
         let mut fields = self.fields(song);
         fields.retain(|field| can_store(self.songs[song].audio.codec, field.name));
-        changes(&self.songs[song].tags, &fields)
+        changes(&self.songs[song].tags, &fields, |name| {
+            self.is_kept(song, name)
+        })
+    }
+
+    fn is_kept(&self, song: usize, name: &str) -> bool {
+        let mut kept = self.kept.iter();
+        kept.any(|&kept| kept == (song, name))
+    }
+
+    /// The tags of its songs that the release says nothing about, including those in
+    /// [`removed`](Self::removed).
+    #[must_use]
+    pub fn leftovers(&self) -> Vec<Leftover> {
+        let mut leftovers: Vec<Leftover> = Vec::new();
+        for (position, song) in self.songs.iter().enumerate() {
+            let fields = self.fields(position);
+            for entry in song.tags.entries() {
+                let Entry::Field { name, value } = entry else {
+                    continue;
+                };
+                let name = name.to_ascii_uppercase();
+                if !self.is_leftover(position, &fields, &name) {
+                    continue;
+                }
+                match leftovers.iter_mut().find(|known| known.name == name) {
+                    Some(known) if known.values.contains(value) => {}
+                    Some(known) => known.values.push(value.clone()),
+                    None => leftovers.push(Leftover {
+                        name,
+                        values: vec![value.clone()],
+                    }),
+                }
+            }
+        }
+        leftovers
+    }
+
+    fn is_leftover(&self, song: usize, fields: &[Field], name: &str) -> bool {
+        !ESSENTIAL_TAGS.contains(&name)
+            && !Key::Lyrics.names().contains(&name)
+            && fields.iter().all(|field| field.name != name)
+            && outdated(fields, |name| self.is_kept(song, name)).all(|old| old != name)
     }
 
     /// All [`changes`](Self::changes): those that every song has in common, and the
@@ -264,10 +339,15 @@ impl Album {
             ..
         } = &self.songs[song];
         let mut tags = tags.clone();
-        apply(&mut tags, &self.fields(song), |name| {
-            let mut kept = self.kept.iter();
-            !can_store(audio.codec, name) || kept.any(|&kept| kept == (song, name))
+        let fields = self.fields(song);
+        apply(&mut tags, &fields, |name| {
+            !can_store(audio.codec, name) || self.is_kept(song, name)
         });
+        for name in &self.removed {
+            if self.is_leftover(song, &fields, name) {
+                tags.set(name.as_str(), [""; 0]);
+            }
+        }
         for name in Key::Lyrics.names() {
             tags.set(*name, [""; 0]);
         }

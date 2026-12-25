@@ -201,7 +201,8 @@ fn changes(
     let (shared, songs) = album.all_changes();
     let show = |change: &Change| {
         let (now, after) = (change.now.join("; "), change.after.join("; "));
-        let now = if now.is_empty() { "-".to_owned() } else { now };
+        let now = if now.is_empty() { "-" } else { &now };
+        let after = if after.is_empty() { "removed" } else { &after };
         printable(&format!("{}: {now} → {after}", change.name))
     };
     let is_shown = |change: &&Change| all_tags || !change.now.is_empty();
@@ -211,6 +212,14 @@ fn changes(
     for (song, changes) in songs.iter().enumerate() {
         for change in changes.iter().filter(is_shown) {
             writeln!(out, "   tag    song {}, {}", song + 1, show(change))?;
+        }
+    }
+    for tag in album.leftovers() {
+        let text = printable(&format!("{}: {tag}", tag.name));
+        if album.removed.contains(&tag.name) {
+            writeln!(out, "   tag    {text} → removed")?;
+        } else {
+            writeln!(out, "   keep   {text}")?;
         }
     }
     let is_new = |change: &&Change| change.now.is_empty();

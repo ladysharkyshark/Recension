@@ -656,6 +656,7 @@ impl Folders<'_> {
             warnings,
             unanswered: Vec::new(),
             kept: Default::default(),
+            removed: Default::default(),
             answers: rules::Answers::default(),
             is_skipped: false,
         }
