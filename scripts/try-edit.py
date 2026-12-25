@@ -4,8 +4,8 @@
 Usage: try-edit.py [--offline] RECENSION WORK_FOLDER ALBUM_FOLDER...
 
 The albums are only read. Everything else happens in WORK_FOLDER, which must not exist
-yet. Needs `metaflac` and `ffmpeg`. The program asks MusicBrainz, lrcmux and the Cover Art
-Archive about the albums. With --offline, it skips the first step instead.
+yet. Needs `flac`, `metaflac` and `ffmpeg`. The program asks MusicBrainz, lrcmux and the
+Cover Art Archive about the albums. With --offline, it skips the first step instead.
 
 1. Take covers, lyrics and MusicBrainz IDs away from the copies, and let `fix` find them.
 2. Change a tag of every song, undo that, and compare everything with the state before.
@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import shutil
 import subprocess
 import sys
@@ -41,14 +42,23 @@ def sound(path):
     """A checksum of the encoded sound, and an error if it can't be decoded."""
     decode = ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a", "-f", "md5", "-"]
     result = subprocess.run(decode, capture_output=True, text=True)
-    return result.stdout.strip(), result.stderr.strip()
+    # Its messages have addresses in them that are different each time.
+    return result.stdout.strip(), re.sub(r"0x[0-9a-f]+", "", result.stderr).strip()
 
 
 def tags(path):
     if path.suffix.lower() == ".flac":
         return output("metaflac", "--export-tags-to=-", str(path))
     command = ["ffprobe", "-v", "error", "-show_entries", "format_tags:stream_tags"]
-    return output(*command, "-of", "json", str(path))
+    # The order of ID3 tags has no meaning, and it can change.
+    return json.loads(output(*command, "-of", "json", str(path)))
+
+
+def is_damaged(path):
+    """Whether a FLAC file fails its own test. ffmpeg is less strict."""
+    if path.suffix.lower() != ".flac":
+        return False
+    return subprocess.run(["flac", "-ts", str(path)], capture_output=True).returncode != 0
 
 
 def each(function, paths, root):
@@ -73,6 +83,7 @@ def fix(music, start, albums, total):
             names = ["ALBUMID", "TRACKID", "RELEASETRACKID", "ARTISTID", "ALBUMARTISTID"]
             names = [f"--remove-tag=MUSICBRAINZ_{name}" for name in names]
             subprocess.run(["metaflac", *names, "--remove-tag=LYRICS", str(path)], check=True)
+            subprocess.run(["metaflac", "--remove", "--block-type=PICTURE", str(path)], check=True)
     started = time.monotonic()
     start("scan").wait()
     code = start("fix", "lyrics", "cover", "mbid", "tags", "-y").wait()
@@ -108,6 +119,12 @@ def main():
 
     problems = []
     sounds = each(sound, songs(music), music)
+    # Recension refuses to change these, together with the rest of their album.
+    tested = each(is_damaged, songs(music), music)
+    damaged = {Path(name).parts[0] for name in tested if tested[name]}
+    for album in sorted(damaged):
+        print(f"{album} is damaged, so it has to stay the way it is.")
+    fine = {name for name in sounds if Path(name).parts[0] not in damaged}
 
     def check(when):
         now = each(sound, songs(music), music)
@@ -126,16 +143,16 @@ def main():
     # 2.
     listed = subprocess.run([program, "albums", "--json"], env=environment, capture_output=True,
                             text=True, check=True).stdout
-    names = [f"a{number + 1}" for number in range(len(json.loads(listed)))]
+    names = [f"a{number + 1}" for number in range(len(json.loads(listed)["albums"]))]
     change = ["edit", *names, "--set", CHANGE, "-y"]
     before, before_others = each(tags, songs(music), music), others(music)
     prompt = f'e {" ".join(names)} --set "{CHANGE}" -y\n'
     start(text=prompt + "q\n").wait()
     after = each(tags, songs(music), music)
-    changed = sum(before[name] != after[name] for name in before)
-    print(f"An edit changed {changed} of {len(before)} songs.")
-    if changed != len(before):
-        problems.append("the edit left songs out")
+    changed = {name for name in before if before[name] != after[name]}
+    print(f"An edit changed {len(changed)} of {len(before)} songs.")
+    if changed != fine:
+        problems.append(f"the edit changed the wrong songs: {sorted(changed ^ fine)[:5]}")
     start(text=prompt.replace(CHANGE, "RECENSIONTEST=third") + "u\nq\n").wait()
     if each(tags, songs(music), music) != after:
         problems.append("the tags are different after undoing")
@@ -168,7 +185,7 @@ def main():
         mixed = [name for name in now if now[name] not in (old.get(name), after.get(name))]
         if mixed:
             problems.append(f"neither old nor new: {mixed[:5]}")
-        halfway += 0 < sum(now[name] == old.get(name) for name in now) < len(now)
+        halfway += 0 < sum(now.get(name) == old[name] for name in fine) < len(fine)
     print(f"Killed it {kills} times, {halfway} times in the middle of its changes.")
     if kills == 0:
         problems.append("nothing was killed, so this didn't test any interruption")
