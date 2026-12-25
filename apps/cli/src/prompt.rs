@@ -69,8 +69,7 @@ pub fn run(session: &mut Session, out: &mut impl Write) -> anyhow::Result<()> {
             Err(ReadlineError::Eof) => return Ok(()),
             Err(error) => return Err(error.into()),
         };
-        // There's no quoting, so that apostrophes just work.
-        let words: Vec<&str> = line.split_whitespace().collect();
+        let words = words(&line);
         if words.is_empty() {
             continue;
         }
@@ -91,11 +90,64 @@ pub fn run(session: &mut Session, out: &mut impl Write) -> anyhow::Result<()> {
     }
 }
 
+/// Splits a line at its spaces, except between double quotes. Those only count at the
+/// start of a word or a value, so that `7" mix` and apostrophes just work.
+fn words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut is_word = false;
+    let mut rest = line;
+    while let Some(next) = rest.chars().next() {
+        rest = &rest[next.len_utf8()..];
+        if next == '"'
+            && (word.is_empty() || word.ends_with('='))
+            && let Some((quoted, after)) = rest.split_once('"')
+        {
+            word.push_str(quoted);
+            is_word = true;
+            rest = after;
+        } else if next.is_whitespace() {
+            if is_word {
+                words.push(std::mem::take(&mut word));
+            }
+            is_word = false;
+        } else {
+            word.push(next);
+            is_word = true;
+        }
+    }
+    if is_word {
+        words.push(word);
+    }
+    words
+}
+
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
 
     use super::*;
+
+    #[test]
+    fn quotes_keep_words_together() {
+        let line = "e a1  --set \"GENRE=Dream pop\" --set MOOD=\"so sad\" --title \"\"";
+        let expected = [
+            "e",
+            "a1",
+            "--set",
+            "GENRE=Dream pop",
+            "--set",
+            "MOOD=so sad",
+        ];
+        let expected = expected.into_iter().chain(["--title", ""]);
+        assert!(words(line).iter().eq(expected), "{:?}", words(line));
+        assert_eq!(
+            words("t don't 7\" mix 12\""),
+            ["t", "don't", "7\"", "mix", "12\""]
+        );
+        assert_eq!(words("t \"heroes"), ["t", "\"heroes"]);
+        assert!(words("  ").is_empty());
+    }
 
     #[test]
     fn the_commands_make_sense_to_clap() {
