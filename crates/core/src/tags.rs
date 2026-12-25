@@ -38,6 +38,25 @@ impl Tags {
         });
     }
 
+    /// Replaces the values of the field called `name`, whatever its case. The new ones
+    /// go where the first old one was, or to the end. Without values, it's gone.
+    pub fn set<V: Into<String>>(
+        &mut self,
+        name: impl Into<Arc<str>>,
+        values: impl IntoIterator<Item = V>,
+    ) {
+        let name = name.into();
+        let is_old = |entry: &Entry| matches!(entry, Entry::Field { name: old, .. } if old.eq_ignore_ascii_case(&name));
+        let position = self.entries.iter().position(is_old);
+        self.entries.retain(|entry| !is_old(entry));
+        let position = position.unwrap_or(self.entries.len());
+        let new = values.into_iter().map(|value| Entry::Field {
+            name: name.clone(),
+            value: value.into(),
+        });
+        self.entries.splice(position..position, new);
+    }
+
     /// Everything, in the order of the file.
     #[must_use]
     pub fn entries(&self) -> &[Entry] {
@@ -65,6 +84,17 @@ impl Tags {
         })
     }
 
+    /// The values of the field called `name`, whatever its case. Other names for the
+    /// same thing don't count.
+    pub fn named(&self, name: &str) -> impl Iterator<Item = &str> {
+        self.entries.iter().filter_map(move |entry| match entry {
+            Entry::Field { name: own, value } if own.eq_ignore_ascii_case(name) => {
+                Some(value.as_str())
+            }
+            _ => None,
+        })
+    }
+
     /// The first value for `key` that isn't blank.
     #[must_use]
     pub fn first(&self, key: Key) -> Option<&str> {
@@ -76,6 +106,16 @@ impl Tags {
     pub fn number(&self, key: Key) -> Option<u32> {
         let value = self.first(key)?;
         value.split('/').next()?.trim().parse().ok()
+    }
+
+    /// How many discs the album has. Some programs only write it after the disc's
+    /// number, like `1/2`.
+    #[must_use]
+    pub fn disc_total(&self) -> Option<u32> {
+        self.number(Key::DiscTotal).or_else(|| {
+            let (_, total) = self.first(Key::DiscNumber)?.split_once('/')?;
+            total.trim().parse().ok()
+        })
     }
 }
 
@@ -113,6 +153,8 @@ pub enum Key {
     TrackNumber,
     /// The disc's position in the album.
     DiscNumber,
+    /// How many discs the album has.
+    DiscTotal,
     /// When this edition came out.
     Date,
     /// When the album first came out.
@@ -142,6 +184,8 @@ pub enum Key {
     Country,
     /// The code that record companies give a recording.
     Isrc,
+    /// `1` if the song is explicit, `2` if it's the clean version.
+    Advisory,
 }
 
 impl Key {
@@ -157,6 +201,7 @@ impl Key {
             Self::AlbumArtistSort => &["ALBUMARTISTSORT"],
             Self::TrackNumber => &["TRACKNUMBER"],
             Self::DiscNumber => &["DISCNUMBER"],
+            Self::DiscTotal => &["DISCTOTAL", "TOTALDISCS"],
             Self::Date => &["DATE"],
             Self::OriginalDate => &["ORIGINALDATE"],
             Self::Lyrics => &["LYRICS", "SYNCEDLYRICS", "UNSYNCEDLYRICS"],
@@ -172,6 +217,7 @@ impl Key {
             Self::Media => &["MEDIA", "SOURCEMEDIA"],
             Self::Country => &["RELEASECOUNTRY"],
             Self::Isrc => &["ISRC"],
+            Self::Advisory => &["ITUNESADVISORY"],
         }
     }
 }
@@ -218,6 +264,26 @@ mod tests {
         assert_eq!(number("03/12"), Some(3));
         assert_eq!(number("A1"), None);
         assert_eq!(number("/12"), None);
+    }
+
+    #[test]
+    fn sets_values_in_place() {
+        let mut tags = tags(&[
+            ("ALBUM", "a"),
+            ("artist", "b"),
+            ("TITLE", "t"),
+            ("Artist", "c"),
+        ]);
+        tags.set("ARTIST", ["x", "y"]);
+        tags.set("album", [""; 0]);
+        tags.set("DATE", ["1997"]);
+        let fields = [
+            ("ARTIST", "x"),
+            ("ARTIST", "y"),
+            ("TITLE", "t"),
+            ("DATE", "1997"),
+        ];
+        assert_eq!(tags, self::tags(&fields));
     }
 
     /// The easiest of Picard's names to get wrong.

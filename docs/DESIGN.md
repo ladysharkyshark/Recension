@@ -125,6 +125,24 @@ MusicBrainz is busy. "Busy" is never taken for "nothing found". On top of that, 
 kept in `~/.cache/recension`: searches for 7 days, releases for 30. We send titles, artists,
 barcodes, track lengths and release IDs, and nothing else from the files.
 
+## Tags and names
+
+A release gives a song the same tags as Picard does by default, including producers,
+performers, writers and other credits. Unlike Picard, mastering and recording engineers
+count as engineers, and genres are on: up to five, those with the most votes first. If
+nobody voted for the song or the album, the genres of the artist are used. Credits and
+genres take one more request for each album, once its release is certain. Everything the
+release says nothing about stays, and any tag can be kept.
+
+`core::names` turns tags into paths, with a template like the one of `morg`:
+
+    $AlbumArtist/{($OriginalReleaseYear) }$AlbumTitle/{Disc $DiscNumber$IsMultiDisc/}$TrackPosition - $TrackTitle
+
+A part in `{}` disappears if one of its tags is missing. Without any other tag, the song
+can't be named. A slash in a tag becomes `∕`, and other troublesome characters become
+lookalikes. Names are at most 240 bytes long. Unknown variables are errors, so that typing
+mistakes show up in the settings and not in the library.
+
 ## Import
 
 The SSD does the work and the HDD gets one sequential write:
@@ -213,7 +231,7 @@ can replace libFLAC later. Reading tags is separate and doesn't use libFLAC.
 
 ## Code to reuse
 
-- `morg`: `template.rs` and its tests; the `lrcmux` crate
+- `morg`: the syntax and tests of `template.rs`; the `lrcmux` crate
 - `music_organizer`: the plan-then-perform sync structure and `MockFs`
 - `tb`: encoder settings and file-type rules only
 

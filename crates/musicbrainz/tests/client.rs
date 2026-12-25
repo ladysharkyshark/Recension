@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use recension_match::Release;
+use recension_match::{Credits, Release};
 use recension_musicbrainz::api::config::{Contact, RetryPolicy, Throttle, Timeouts, UserAgent};
 use recension_musicbrainz::api::transport::{
     BlockingTransport, Headers, HttpRequest, RawResponse, TransportError, TransportErrorKind,
@@ -118,7 +118,8 @@ fn souvlaki(number: u8) -> Value {
             {"date": "", "area": {"id": id(51), "name": "Nowhere", "sort-name": "Nowhere"}},
             {"date": "1994-02-08", "area": null},
         ],
-        "release-group": {"id": GROUP, "title": "Souvlaki", "primary-type": null},
+        "release-group": {"id": GROUP, "title": "Souvlaki", "primary-type": "Album",
+            "secondary-types": ["Live"], "first-release-date": "1993-05-17"},
         "artist-credit": [
             {"name": "Slowdive", "joinphrase": " & ", "artist":
                 {"id": id(52), "name": "Slowdive", "sort-name": "Slowdive"}},
@@ -177,7 +178,16 @@ fn reads_a_release() {
         "title": "Souvlaki",
         "comment": "with \"Souvlaki Space Station\"",
         "artist": "Slowdive & Brian Eno",
+        "artist_sort": "Slowdive & Eno, Brian",
+        "artists": [
+            {"id": id(52), "name": "Slowdive"},
+            {"id": id(53), "name": "Brian Eno"},
+        ],
         "is_official": true,
+        "status": "Official",
+        "types": ["Album", "Live"],
+        "first_date": "1993-05-17",
+        "script": "Xxxx",
         "date": "1994-02-08",
         "countries": ["US"],
         "barcode": "077778826323",
@@ -195,6 +205,8 @@ fn reads_a_release() {
                     "position": 1,
                     "title": "Alison",
                     "artist": "Slowdive",
+                    "artist_sort": "Slowdive",
+                    "artists": [{"id": id(52), "name": "Slowdive"}],
                     "length": {"secs": 231, "nanos": 893_000_000},
                     "isrcs": ["GBAYE9300082"],
                 },
@@ -212,6 +224,79 @@ fn reads_a_release() {
     }))
     .unwrap();
     assert_eq!(release.unwrap().unwrap(), expected);
+}
+
+#[test]
+fn reads_credits() {
+    let artist = |number, name: &str, sort_name: &str| json!({"id": id(number), "name": name, "sort-name": sort_name});
+    let genre = |name: &str, count| json!({"id": id(90), "name": name, "count": count});
+    let eno = artist(53, "Brian Eno", "Eno, Brian");
+    let mut release = souvlaki(1);
+    release["genres"] = json!([genre("shoegaze", 1)]);
+    release["release-group"]["genres"] = json!([genre("dream pop", 2)]);
+    release["artist-credit"][0]["artist"]["genres"] = json!([genre("rock", 3)]);
+    release["relations"] = json!([
+        {"type": "producer", "target-type": "artist", "direction": "backward",
+            "attributes": [], "target-credit": "", "artist": eno},
+        {"type": "license", "target-type": "url", "direction": "forward", "attributes": [],
+            "url": {"id": id(80), "resource": "https://example.com/license"}},
+        {"type": "discogs", "target-type": "url", "direction": "forward", "attributes": [],
+            "url": {"id": id(81), "resource": "https://example.com/discogs"}},
+    ]);
+    let recording = &mut release["media"][0]["tracks"][0]["recording"];
+    recording["genres"] = json!([genre("rock", -1)]);
+    recording["relations"] = json!([
+        {"type": "instrument", "target-type": "artist", "direction": "backward",
+            "attributes": ["guest", "synthesizer"],
+            "attribute-credits": {"synthesizer": "Minimoog"},
+            "target-credit": "Eno", "artist": eno},
+        {"type": "performance", "target-type": "work", "direction": "forward",
+            "attributes": ["cover", "instrumental"], "work": {
+                "id": id(82), "title": "Alison", "languages": ["eng"], "relations": [
+                    {"type": "composer", "target-type": "artist", "direction": "backward",
+                        "attributes": [], "artist": eno},
+                ],
+            }},
+    ]);
+    let expected: Credits = serde_json::from_value(json!({
+        "release": {
+            "genres": [{"name": "shoegaze", "votes": 1}, {"name": "dream pop", "votes": 2}],
+            "people": [{"name": "Brian Eno", "sort_name": "Eno, Brian", "role": "producer",
+                "details": []}],
+            "works": [],
+            "licenses": ["https://example.com/license"],
+        },
+        "artist_genres": [{"name": "rock", "votes": 3}],
+        "tracks": {
+            id(61): {
+                "genres": [{"name": "rock", "votes": -1}],
+                "people": [{"name": "Eno", "sort_name": "Eno, Brian", "role": "instrument",
+                    "details": ["guest", "Minimoog"]}],
+                "works": [{"id": id(82), "title": "Alison", "languages": ["eng"],
+                    "is_instrumental": true, "people": [{"name": "Brian Eno",
+                        "sort_name": "Eno, Brian", "role": "composer", "details": []}]}],
+                "licenses": [],
+            },
+            id(62): {"genres": [], "people": [], "works": [], "licenses": []},
+        },
+    }))
+    .unwrap();
+    let cancel = AtomicBool::new(false);
+    let (web, api) = web([ok(release)]);
+    let client = client(api, &cancel);
+    let ask = || client.credits(id(1).parse().unwrap()).unwrap().unwrap();
+    assert_eq!(ask(), expected);
+    // The second time, it's saved.
+    assert_eq!(ask(), expected);
+    let request = web.requests.lock().unwrap().concat();
+    for wanted in [
+        "genres",
+        "artist-rels",
+        "recording-level-rels",
+        "work-level-rels",
+    ] {
+        assert!(request.contains(wanted), "{request}");
+    }
 }
 
 #[test]
