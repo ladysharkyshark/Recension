@@ -244,6 +244,23 @@ fn add_comments<'a>(block: &'a [u8], entries: &mut Vec<Entry>) -> &'a [u8] {
     comments.encoder
 }
 
+/// Writes the checksum of the sound into a FLAC file. Everything else stays the same.
+///
+/// # Errors
+///
+/// If it's damaged, or isn't FLAC.
+pub fn set_md5(file: &mut [u8], md5: [u8; 16]) -> Result<(), Error> {
+    let mut start = BufReader::new(Cursor::new(&*file));
+    if find_start(&mut start)?.is_none() || bytes::<4>(&mut start)? != [0, 0, 0, 34] {
+        return Err(Damage::BadStreamInfo.into());
+    }
+    // It's at the end of the block.
+    let position = start.stream_position()? as usize + 18;
+    let old = file.get_mut(position..position + 16);
+    old.ok_or(Damage::CutOff)?.copy_from_slice(&md5);
+    Ok(())
+}
+
 /// Replaces the comments of a FLAC file, and moves the pictures of a stray ID3 tag
 /// into the file proper. Returns `None` if this isn't FLAC.
 ///

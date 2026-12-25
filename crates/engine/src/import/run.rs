@@ -20,18 +20,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 
+use recension_codec::decode;
 use recension_core::import::{Content as Source, NewFile};
 use recension_core::tags::{Key, Tags};
 use recension_core::text::printable;
 use recension_core::track::Conversion;
 use recension_index::{Arriving, Index, Record, Role, Stamp};
+use recension_tags::flac;
 
 use crate::pool::{self, MEMORY, Outcome};
 use crate::target::{Content, Target, Trashed, WORK, add_folders, delete_empty_folders, sync};
 
 /// Makes the new file for a song. Tests use a pretend one.
 pub trait Prepare: Sync {
-    /// Checks the sound of `song`, converts it if necessary, and gives it these tags.
+    /// Checks the sound of `song`, converts it if necessary, and gives it these tags. A
+    /// FLAC file without a checksum gets one.
     ///
     /// # Errors
     ///
@@ -51,7 +54,7 @@ pub struct Codecs;
 impl Prepare for Codecs {
     fn song(
         &self,
-        song: Vec<u8>,
+        mut song: Vec<u8>,
         conversion: Option<Conversion>,
         tags: &Tags,
     ) -> Result<Vec<u8>, String> {
@@ -61,20 +64,15 @@ impl Prepare for Codecs {
             let contents = recension_tags::read(Cursor::new(&song));
             let codec = contents.map_err(|error| error.to_string())?.audio.codec;
             if codec.is_lossless() {
-                check(song.clone()).map_err(|error| error.to_string())?;
+                let missing = decode::check(song.clone()).map_err(|error| error.to_string())?;
+                if let Some(md5) = missing {
+                    flac::set_md5(&mut song, md5).map_err(|error| error.to_string())?;
+                }
             }
             song
         };
         recension_tags::retag(&song, tags).map_err(|error| error.to_string())
     }
-}
-
-/// Decodes all of a song. Its checksum has to be right, if it has one.
-fn check(song: Vec<u8>) -> Result<(), recension_codec::Error> {
-    let mut decoder = recension_codec::decode::open(song)?;
-    let mut samples = Vec::new();
-    while decoder.read(&mut samples)? {}
-    Ok(())
 }
 
 /// An album to import.

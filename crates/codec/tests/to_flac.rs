@@ -63,6 +63,20 @@ fn loudness(samples: &[f32], format: Format, frequency: f64) -> f64 {
     sin.hypot(cos) * 2.0 / f64::from(rate)
 }
 
+/// libFLAC's encoder writes one, so ours has to be the same.
+#[test]
+fn finds_missing_checksums() {
+    for (bit_depth, channels) in [(8, 1), (12, 2), (16, 1), (16, 2), (24, 6)] {
+        let song = tone(44_100, 24, channels, 1000.0, 0.9).build();
+        let mut file = to_flac(song, to(44_100, bit_depth)).unwrap();
+        assert_eq!(decode::check(file.clone()).unwrap(), None);
+        // It's at the end of the first block.
+        let md5 = std::mem::take(file[26..].first_chunk_mut::<16>().unwrap());
+        assert_ne!(md5, [0; 16]);
+        assert_eq!(decode::check(file).unwrap(), Some(md5), "{bit_depth} bits");
+    }
+}
+
 #[test]
 fn changes_nothing_if_it_fits() {
     let noise = |bits: u8, channels: usize| {
