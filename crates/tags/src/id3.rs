@@ -136,7 +136,17 @@ fn is_credit(field: &str) -> bool {
 /// The opposite of [`credit`]: the frame and the role for a field, and the name.
 fn uncredit(field: &str, value: &str) -> Option<(&'static str, String, String)> {
     if field.eq_ignore_ascii_case(PERFORMER) {
-        let parts = value.strip_suffix(')').and_then(|it| it.rsplit_once(" ("));
+        // Roles can have parentheses of their own, like `drums (drum set)`.
+        let mut open = 0;
+        let start = value.rfind(|c| {
+            open += i32::from(c == ')') - i32::from(c == '(');
+            c == '(' && open == 0
+        });
+        let parts = value.strip_suffix(')').zip(start);
+        let parts = parts.and_then(|(rest, start)| {
+            let name = rest[..start].strip_suffix(' ')?;
+            Some((name, &rest[start + 1..]))
+        });
         let (name, role) = parts
             .filter(|(name, _)| !name.is_empty())
             .unwrap_or((value, ""));

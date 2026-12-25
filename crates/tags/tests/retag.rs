@@ -398,6 +398,29 @@ mod mp3 {
 
     /// lofty would only keep the last one.
     #[test]
+    fn separates_musicians_from_what_they_play() {
+        for (value, role, name) in [
+            ("Rob (drums (drum set))", "drums (drum set)", "Rob"),
+            ("Rob (US) (drums)", "drums", "Rob (US)"),
+            (
+                "Rob (US) (drums (drum set))",
+                "drums (drum set)",
+                "Rob (US)",
+            ),
+            ("Rob b)", "", "Rob b)"),
+            ("Rob", "", "Rob"),
+        ] {
+            let mut tags = Tags::default();
+            tags.push("PERFORMER", value);
+            let new = retag(&song(b""), &tags).unwrap();
+            assert_eq!(all(&tags_of(&new), "PERFORMER"), [value]);
+            let frame = [role, "\0", name].concat();
+            let has_frame = new.windows(frame.len()).any(|it| it == frame.as_bytes());
+            assert!(has_frame, "{value}");
+        }
+    }
+
+    #[test]
     fn refuses_repeated_frames() {
         for frames in [
             [(b"TPE1", &b"\x03a"[..]), (b"TPE1", b"\x03b")],
