@@ -33,7 +33,12 @@ pub enum Damage {
 
 const STREAM_INFO: u8 = 0;
 const PADDING: u8 = 1;
+const APPLICATION: u8 = 2;
+/// What `flac --keep-foreign-metadata` calls its [`APPLICATION`] blocks.
+const FOREIGN: [&[u8]; 3] = [b"riff", b"aiff", b"w64 "];
+const SEEK_TABLE: u8 = 3;
 const COMMENTS: u8 = 4;
+const CUE_SHEET: u8 = 5;
 const PICTURE: u8 = 6;
 /// The type of a [`PICTURE`], not of a block.
 const FRONT_COVER: u32 = 3;
@@ -276,23 +281,14 @@ pub(crate) fn retag(file: &[u8], tags: &Tags) -> Result<Option<Vec<u8>>, Error> 
     }
     let id3 = id3::stray(file)?;
 
-    let mut rest = &file[start.stream_position()? as usize..];
+    let (all, rest) = blocks(&file[start.stream_position()? as usize..])?;
     let mut encoder = None;
     let mut blocks = Vec::new();
-    loop {
-        let [first, length @ ..] = bytes::<4>(&mut rest)?;
-        let length = u32::from_be_bytes([0, length[0], length[1], length[2]]);
-        let (block, after) = rest
-            .split_at_checked(length as usize)
-            .ok_or(Damage::CutOff)?;
-        rest = after;
-        match first & 0x7f {
+    for (kind, block) in all {
+        match kind {
             COMMENTS => encoder = encoder.or(Some(add_comments(block, &mut Vec::new()))),
             PADDING => {}
             kind => blocks.push((kind, Cow::Borrowed(block))),
-        }
-        if first & 0x80 != 0 {
-            break;
         }
     }
 
@@ -312,16 +308,88 @@ pub(crate) fn retag(file: &[u8], tags: &Tags) -> Result<Option<Vec<u8>>, Error> 
     blocks.push((PADDING, vec![0; ROOM].into()));
 
     let mut new = Vec::with_capacity(file.len() + 2 * ROOM);
-    new.extend(b"fLaC");
+    write(&mut new, &blocks)?;
+    new.extend(&rest[..rest.len() - id3.end.len()]);
+    Ok(Some(new))
+}
+
+/// Splits what comes after `fLaC` into the metadata blocks, with their types, and the
+/// sound.
+#[expect(clippy::type_complexity, reason = "it's only used here")]
+fn blocks(mut rest: &[u8]) -> Result<(Vec<(u8, &[u8])>, &[u8]), Error> {
+    let mut blocks = Vec::new();
+    loop {
+        let [first, length @ ..] = bytes::<4>(&mut rest)?;
+        let length = u32::from_be_bytes([0, length[0], length[1], length[2]]);
+        let (block, after) = rest
+            .split_at_checked(length as usize)
+            .ok_or(Damage::CutOff)?;
+        rest = after;
+        blocks.push((first & 0x7f, block));
+        if first & 0x80 != 0 {
+            return Ok((blocks, rest));
+        }
+    }
+}
+
+/// Writes everything that comes before the sound.
+fn write(file: &mut Vec<u8>, blocks: &[(u8, Cow<'_, [u8]>)]) -> Result<(), Error> {
+    file.extend(b"fLaC");
     for (index, (kind, block)) in blocks.iter().enumerate() {
         let last = u8::from(index == blocks.len() - 1) << 7;
         if block.len() >= 1 << 24 {
             return Err(Error::Unsupported("the tags are too large"));
         }
-        new.push(kind | last);
-        new.extend(&(block.len() as u32).to_be_bytes()[1..]);
-        new.extend(&**block);
+        file.push(kind | last);
+        file.extend(&(block.len() as u32).to_be_bytes()[1..]);
+        file.extend(&**block);
     }
-    new.extend(&rest[..rest.len() - id3.end.len()]);
-    Ok(Some(new))
+    Ok(())
+}
+
+/// Adds the metadata of `old`, which can have any format, to a new FLAC file. Leaves out
+/// what describes the old sound, and the tags. An ID3 tag comes along the way it is.
+pub(crate) fn move_metadata(old: &[u8], new: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut start = BufReader::new(Cursor::new(new));
+    if find_start(&mut start)?.is_none() {
+        return Err(Error::Unsupported("the new file isn't FLAC"));
+    }
+    let (all, sound) = blocks(&new[start.stream_position()? as usize..])?;
+    let is_new = |kind| matches!(kind, STREAM_INFO | COMMENTS);
+    let mut kept: Vec<_> = all
+        .into_iter()
+        .filter(|(kind, _)| is_new(*kind))
+        .map(|(kind, block)| (kind, Cow::Borrowed(block)))
+        .collect();
+
+    let mut file = Vec::with_capacity(old.len());
+    let mut start = BufReader::new(Cursor::new(old));
+    if find_start(&mut start)?.is_some() {
+        let position = start.stream_position()? as usize;
+        file.extend(&old[..position - b"fLaC".len()]);
+        let (all, _) = blocks(&old[position..])?;
+        let rate = |block: &[u8]| Some(stream_info(block.try_into().ok()?).ok()?.sample_rate);
+        let has_same_rate = rate(all[0].1) == rate(&kept[0].1);
+        for (kind, block) in all {
+            match kind {
+                STREAM_INFO | PADDING | SEEK_TABLE | COMMENTS => {}
+                // Parts of the WAV or AIFF file that it was made from.
+                APPLICATION if FOREIGN.iter().any(|id| block.starts_with(id)) => {}
+                // It counts samples, and there are fewer now.
+                CUE_SHEET if !has_same_rate => {
+                    return Err(Error::Unsupported("a cue sheet inside of the file"));
+                }
+                kind => kept.push((kind, block.into())),
+            }
+        }
+    } else {
+        start.rewind()?;
+        for picture in crate::other::pictures(start)? {
+            let block = picture.as_flac_bytes(PictureInformation::default(), false);
+            kept.push((PICTURE, block.into()));
+        }
+    }
+    write(&mut file, &kept)?;
+    file.extend(sound);
+    Ok(file)
 }

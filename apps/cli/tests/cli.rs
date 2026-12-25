@@ -572,6 +572,75 @@ fn explains_what_it_cannot_import() {
     assert_eq!(out, "Nothing is left of the interrupted import.\n");
 }
 
+/// One loud second.
+fn hi_res(title: &str) -> Vec<u8> {
+    let song = Flac {
+        sample_rate: 96_000,
+        bit_depth: 24,
+        channels: 1,
+        ..Flac::default()
+    };
+    let samples: Vec<_> = (0..96_000).map(|n| (n % 200 - 100) * 50_000).collect();
+    let tags = [format!("TITLE={title}"), format!("ALBUM={title}")];
+    song.comments(tags).sound(&samples).build()
+}
+
+#[test]
+fn converts_after_asking() {
+    let home = Home::with_music();
+    let old = hi_res("Loud");
+    home.write("music/Loud/1.flac", &old);
+    home.write("music/More/1.flac", &hi_res("More"));
+    home.ask(&["scan"]);
+    let file = home.path().join("music/Loud/1.flac");
+
+    let plan = home.ask(&["convert", "--dry-run"]);
+    let line = "Loud by unknown\n   1 song: FLAC, 24-bit, 96 kHz, mono → 16-bit, 48 kHz\n";
+    assert!(plan.contains(line), "{plan}");
+    assert!(plan.contains("2 albums to convert: 2 songs"), "{plan}");
+    let (_, errors) = home.type_in("v\nn\n");
+    assert_eq!(errors, "nothing changed\n");
+    assert_eq!(fs::read(&file).unwrap(), old);
+
+    let albums = home.ask(&["albums", "loud"]);
+    let id = albums.split_whitespace().next().unwrap();
+    // The scan comes with a new album, which moves the others.
+    home.write("music/0/1.flac", &hi_res("Another"));
+    let out = home.ask(&["convert", "--yes", id]);
+    assert!(out.ends_with("Converted Loud by unknown\n"), "{out}");
+    assert!(!out.contains("Another") && !out.contains("More"), "{out}");
+    let trash = home.path().join(".local/share/Trash/files/1.flac");
+    assert_eq!(fs::read(trash).unwrap(), old);
+    let left = home.ask(&["tracks", "--problem", "format"]);
+    assert!(left.ends_with("\n2 tracks\n"), "{left}");
+    assert_eq!(
+        home.fail(&["convert", "a99"]),
+        "recension: there is no a99\n"
+    );
+}
+
+#[test]
+fn does_not_undo_an_edit_after_converting() {
+    let home = Home::with_music();
+    home.write("music/Loud/1.flac", &hi_res("Loud"));
+    home.ask(&["scan"]);
+    let albums = home.ask(&["albums", "loud"]);
+    let id = albums.split_whitespace().next().unwrap();
+
+    let input = format!("e {id} -y --set MOOD=Calm\nv {id} -y\nu\n");
+    let (out, errors) = home.type_in(&input);
+    assert_eq!(errors, "", "{out}");
+    let error = "Couldn't undo the changes to Loud: Loud/1.flac: it has just been changed\n";
+    assert!(out.ends_with(error), "{out}");
+    let library = home.json(&["tracks", "loud", "--json"]);
+    let song = library["tracks"][0]["id"].as_str().unwrap();
+    let shown = home.ask(&["show", song]);
+    assert!(
+        shown.contains("Calm") && shown.contains("16-bit"),
+        "{shown}"
+    );
+}
+
 /// The tags of a song, in the order of the file.
 fn tags(home: &Home, id: &str) -> String {
     home.ask(&["show", id])

@@ -15,6 +15,7 @@ use recension_engine::{Engine, Error};
 mod artists;
 #[cfg(feature = "driver")]
 mod clicks;
+mod convert;
 mod covers;
 mod edit;
 mod folder;

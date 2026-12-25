@@ -30,6 +30,7 @@ use recension_engine::scan::{Event, Options};
 use recension_engine::{Engine, Error, RunningScan};
 
 use crate::artists::Artists;
+use crate::convert::Convert;
 use crate::covers::{CoverStore, Loaded};
 use crate::edit::{Editing, MOST_AT_ONCE};
 use crate::folder::{Chosen, FolderField};
@@ -88,6 +89,7 @@ pub struct MainWindow {
     #[cfg(feature = "driver")]
     pub clicked: Option<gpui_kit::Point<Pixels>>,
     pub lossy: Lossy,
+    pub convert: Convert,
     pub importing: Importing,
     pub editing: Editing,
     pub releases: Releases,
@@ -188,6 +190,7 @@ impl MainWindow {
             #[cfg(feature = "driver")]
             clicked: None,
             lossy: Lossy::default(),
+            convert: Convert::default(),
             importing,
             editing,
             releases,

@@ -10,7 +10,7 @@ use lofty::iff::wav::WavFile;
 use lofty::mp4::{Mp4Codec, Mp4File};
 use lofty::mpeg::MpegFile;
 use lofty::ogg::{OpusFile, SpeexFile, VorbisFile};
-use lofty::picture::PictureType;
+use lofty::picture::{Picture, PictureType};
 use lofty::probe::Probe;
 use lofty::properties::FileProperties;
 use lofty::tag::{ItemValue, Tag, TagType};
@@ -126,16 +126,21 @@ fn changes(old: &Tags, new: &Tags) -> Vec<String> {
 }
 
 pub(crate) fn read_cover<R: Read + Seek>(file: BufReader<R>) -> Result<Option<Vec<u8>>, Error> {
+    let pictures = pictures(file)?;
+    let is_front = |picture: &&Picture| picture.pic_type() == PictureType::CoverFront;
+    let cover = pictures.iter().find(is_front).or(pictures.first());
+    Ok(cover.map(|picture| picture.data().to_owned()))
+}
+
+/// All pictures inside of a file.
+pub(crate) fn pictures<R: Read + Seek>(file: BufReader<R>) -> Result<Vec<Picture>, Error> {
     let probe = Probe::new(file).guess_file_type()?;
     if probe.file_type().is_none() {
         return Err(UNKNOWN);
     }
     let file = probe.read()?;
-    let pictures = || file.tags().iter().flat_map(Tag::pictures);
-    let front = pictures().find(|picture| picture.pic_type() == PictureType::CoverFront);
-    Ok(front
-        .or_else(|| pictures().next())
-        .map(|picture| picture.data().to_owned()))
+    let pictures = file.tags().iter().flat_map(Tag::pictures);
+    Ok(pictures.cloned().collect())
 }
 
 fn audio(codec: Codec, properties: &FileProperties) -> Audio {

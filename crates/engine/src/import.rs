@@ -47,8 +47,10 @@ pub use album::{Album, Cover, CoverOrigin, Lyrics, Question, Song};
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
-    /// Another import is in progress.
-    #[error("another import is in progress")]
+    /// Someone else is changing the library.
+    #[error(
+        "something else is changing the library, or is about to. That can be an open import too"
+    )]
     Busy,
     /// The folder for prepared files can't be used.
     #[error("couldn't use the folder {}: {error}", folder.display())]
@@ -594,23 +596,12 @@ impl Import {
     }
 }
 
-/// About how large the files will be. Compressed ones usually get smaller than this.
+/// About how large the files will be.
 fn size(album: &Album, plan: &rules::Plan) -> u64 {
     let sizes = plan.files.iter().map(|file| match file.content {
         Content::Song(song, conversion) => {
             let Song { stamp, audio, .. } = &album.songs[song];
-            let Some(to) = conversion else {
-                return stamp.size;
-            };
-            let rates = (
-                u64::from(to.sample_rate),
-                u64::from(audio.sample_rate.max(1)),
-            );
-            let depths = (
-                u64::from(to.bit_depth),
-                u64::from(audio.bit_depth.unwrap_or(to.bit_depth).max(1)),
-            );
-            stamp.size * rates.0 * depths.0 / (rates.1 * depths.1)
+            conversion.map_or(stamp.size, |to| to.estimate(audio, stamp.size))
         }
         Content::Lyrics(_) => 0,
         Content::Cover => album
@@ -621,7 +612,7 @@ fn size(album: &Album, plan: &rules::Plan) -> u64 {
     sizes.sum()
 }
 
-fn free_space(folder: &Path) -> Option<u64> {
+pub(crate) fn free_space(folder: &Path) -> Option<u64> {
     let disk = rustix::fs::statvfs(folder).ok()?;
     disk.f_bavail.checked_mul(disk.f_frsize)
 }

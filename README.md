@@ -55,6 +55,17 @@ In the window, the pages below "To fix" look for what an album lacks, or what th
 lack. "Edit" on any album or song changes everything by hand. Both show each change before
 writing it, and "Undo" at the bottom takes the last one back.
 
+Songs that are in the library already can get the same format as new ones:
+
+```sh
+recension convert --dry-run  # shows what would change
+recension convert a12        # one album, or everything without an ID
+```
+
+They keep their tags, pictures and names, apart from the extension. The old files go to the
+trash, so the space only gets free once you empty it. If there isn't enough for everything,
+convert again afterwards. In the window, this is on the "Format" page.
+
 For the phone, songs become Opus files and covers become AVIF files:
 
 ```sh

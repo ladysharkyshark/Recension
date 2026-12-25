@@ -1067,6 +1067,71 @@ fn asks_for_the_music_folder(cx: &mut TestAppContext) {
     assert_eq!(tester.shelf(), ["Homogenic", "Dummy"]);
 }
 
+#[gpui_kit::test]
+fn converts_an_album(cx: &mut TestAppContext) {
+    let setup = setup();
+    let music = setup.folder.path().join("music");
+    let loud = |title: &str| {
+        let format = Flac {
+            bit_depth: 24,
+            ..Flac::default()
+        };
+        let tags = [format!("TITLE={title}"), format!("ALBUM={title}")];
+        format.comments(tags).sound(&[70_000; 8192]).build()
+    };
+    let old = loud("A");
+    write(&music.join("A/1.flac"), &old);
+    write(&music.join("B/1.flac"), &loud("B"));
+    setup.engine.scan(Options::default()).finish().unwrap();
+
+    let mut tester = Tester::open(&setup, cx);
+    tester.go_to("Lyrics");
+    assert!(!tester.has("convert-album"));
+    tester.go_to("Format");
+    assert_eq!(tester.label("queue-position"), "1 of 2");
+    tester.click("convert-all");
+    tester.wait_for_scan();
+    let status = tester.label("convert-status");
+    assert!(
+        status.starts_with("2 albums to convert: 2 songs"),
+        "{status}"
+    );
+    tester.click("close-convert");
+
+    tester.click("convert-album");
+    tester.wait_for_scan();
+    assert_eq!(
+        lines_of(&mut tester, "convert-line"),
+        [
+            "A by unknown",
+            "Convert 1 song: FLAC, 24-bit, 44.1 kHz, stereo → 16-bit, 44.1 kHz"
+        ]
+    );
+    // So far it's only a plan.
+    assert_eq!(fs::read(music.join("A/1.flac")).unwrap(), old);
+    tester.click("run-convert");
+    tester.wait_for_scan();
+    let status = tester.label("convert-status");
+    assert_eq!(status, "Converted 1 album. The old files are in the trash.");
+    let trashed = setup.folders.data().join("Trash/files/1.flac");
+    assert_eq!(fs::read(trashed).unwrap(), old);
+    tester.click("close-convert");
+    assert_eq!(tester.label("queue-position"), "1 of 1");
+
+    // A plan that's still open doesn't get in the way of an edit, but an edit has to be
+    // finished first.
+    tester.click("convert-album");
+    tester.wait_for_scan();
+    assert!(tester.has("run-convert"));
+    tester.go_to("Lyrics");
+    tester.click("edit-album");
+    tester.wait_for_scan();
+    assert_eq!(tester.label("edit-status"), "Nothing changes");
+    tester.go_to("Format");
+    tester.click("convert-album");
+    assert_eq!(tester.label("edit-error"), "Write or cancel this first");
+}
+
 /// The same albums, but with sound, because changing a song checks that.
 fn scanned_with_sound() -> Setup {
     let setup = setup();

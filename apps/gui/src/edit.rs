@@ -17,6 +17,7 @@ use recension_engine::import::Event;
 use recension_engine::import::run::{Event as RunEvent, Summary};
 use recension_engine::{Running, covers as pictures};
 
+use crate::convert::Convert;
 use crate::covers::{self, Cover};
 use crate::folder::{Chosen, FolderField};
 use crate::import::{PICTURE, Progress};
@@ -63,7 +64,7 @@ pub struct Editing {
     /// Where the albums are in the library.
     positions: Vec<Option<usize>>,
     work: Option<Work>,
-    error: Option<SharedString>,
+    pub error: Option<SharedString>,
     /// The position of the album that the page is about.
     album: usize,
     albums: List,
@@ -232,6 +233,8 @@ impl MainWindow {
         }
         self.clear_message();
         self.editing.close();
+        // An open plan to convert songs would keep the library locked.
+        self.convert = Convert::default();
         self.editing.back = self.page;
         self.editing.is_by_hand = fixes.is_empty();
         self.editing.first_song = song;

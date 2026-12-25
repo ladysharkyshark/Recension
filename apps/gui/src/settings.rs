@@ -8,6 +8,7 @@ use gpui_kit::{AnyElement, App, Context, TestSupportExt, Window, div, px};
 use recension_engine::Engine;
 use recension_engine::config::{self, Change, Config, FirstPage};
 
+use crate::convert::Convert;
 use crate::lossy::Lossy;
 use crate::main_window::MainWindow;
 use crate::sentence;
@@ -27,6 +28,7 @@ impl MainWindow {
     pub const fn is_busy(&self) -> bool {
         self.scan.is_some()
             || self.lossy.is_busy()
+            || self.convert.is_busy()
             || self.releases.finding.is_some()
             || self.importing.is_busy()
             || self.editing.is_busy()
@@ -57,6 +59,7 @@ impl MainWindow {
                 apply_theme(self.engine.config().theme, window, cx);
                 if is_elsewhere {
                     self.importing.reset();
+                    self.convert = Convert::default();
                     self.editing.reset();
                     self.start_scan(cx);
                 }
