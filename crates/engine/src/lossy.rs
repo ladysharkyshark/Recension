@@ -6,7 +6,7 @@
 
 use std::collections::HashMap;
 use std::fmt;
-use std::fs::{File, TryLockError};
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -19,15 +19,14 @@ use recension_index::Stamp;
 use crate::config::Config;
 use crate::files::{Disk, Files};
 use crate::scan::{self, Options};
+use crate::target::{Folder, lock};
 use crate::{Engine, Running, real_path};
 
 pub mod encode;
 pub mod run;
-pub mod target;
 
 use encode::Encoders;
 use run::Run;
-use target::Folder;
 
 /// Why there's no plan. The copy is unchanged.
 #[derive(Debug, thiserror::Error)]
@@ -175,7 +174,11 @@ pub(crate) fn prepare(
     let settings = Settings {
         bitrate: engine.config.lossy_bitrate,
     };
-    let lock = lock(&folder)?;
+    let lock = lock(&folder).map_err(|error| Error::NoFolder {
+        folder: folder.clone(),
+        error,
+    })?;
+    let lock = lock.ok_or(Error::Busy)?;
 
     let library = Disk::new(engine.config.library.clone());
     let mut index = engine.open_index()?;
@@ -239,24 +242,6 @@ pub(crate) fn check_folder(config: &Config, folder: &Path) -> Result<(), Error> 
         }
     }
     Ok(())
-}
-
-/// Makes sure that nobody else works on this folder. The system releases the lock
-/// when the file is closed, even if we crash.
-fn lock(folder: &Path) -> Result<File, Error> {
-    let failed = |error| Error::NoFolder {
-        folder: folder.to_owned(),
-        error,
-    };
-    if !folder.metadata().map_err(failed)?.is_dir() {
-        return Err(failed(io::ErrorKind::NotADirectory.into()));
-    }
-    let file = File::open(folder).map_err(failed)?;
-    match file.try_lock() {
-        Ok(()) => Ok(file),
-        Err(TryLockError::WouldBlock) => Err(Error::Busy),
-        Err(TryLockError::Error(error)) => Err(failed(error)),
-    }
 }
 
 /// All files in the copy.

@@ -192,23 +192,39 @@ A busy or broken server is never taken for "nothing found".
 
 ## Import
 
-The SSD does the work and the HDD gets one sequential write:
+`core::import` decides where files go, `engine::import` asks everything online and collects
+the answers of the user, and `engine::import::run` changes the disk.
 
-1. Work folder on the **source's** filesystem. Reflink the files in; fall back to copying.
-2. Verify the FLAC MD5 of each source file, so damaged downloads stop here.
-3. Strip ID3 from FLAC. Keep any data that exists only in the ID3 tag.
-4. Normalize format, sample rate and bit depth. Skip files that already match.
-5. Match the album to a MusicBrainz release, unless the user wants none. Pick the best
-   one if it fits well, otherwise ask. The pick can be changed until the import runs.
-   AcoustID can help with this later.
-6. Fetch and reconcile lyrics. Write the cover if missing.
-7. Plan names. Refuse if two tracks map to one path, compared case-insensitively.
-8. Copy to a hidden folder on the **library's** filesystem, sync, and read back the hashes.
-9. Rename into place. Refuse to overwrite. If a rename crosses filesystems or
-   datasets, that is an error in choosing the hidden folder, not a reason to copy over.
-10. Update the index. Trash the source if enabled.
+Before anything changes:
 
-Each finished step is recorded, so an interrupted import resumes.
+1. Scan the library. This also notices if it isn't mounted. Finish an interrupted import.
+2. Read the new folders and group them into albums, like the library. Data that is only
+   in a FLAC's ID3 tags counts as a normal tag.
+3. Match each album to a release. Only missing or extra tracks, or no match at all, need
+   an answer. Close calls are marked. The user can also keep the album's own tags.
+4. Get credits, genres, lyrics and a cover for that release.
+5. Plan every file. Refuse names that only differ in case, and names that are taken. Ask
+   if the library already has the album or another folder for the artist.
+
+Then, for one album after the other:
+
+6. Read each song into memory, and check that it's still the file from the plan. Decode
+   it, which checks its MD5, convert it if necessary, and tag it. Write the result to the
+   work folder on the SSD, `~/.local/state/recension/import`. Originals are only read.
+7. Record in the index that the album is ready.
+8. Copy it to a hidden folder in the library, sync, read it back and compare. The system
+   is asked to forget its copy in memory first. ZFS ignores that, but has its own checksums.
+9. Trash the album that it replaces, if there is one.
+10. Rename the files into place, never over another file.
+11. Update the index in one transaction. Trash the originals if that's enabled.
+
+Until step 7, an interruption leaves the library as it was. After it, the next import
+finishes the album: each step can tell whether it has happened, by comparing with the files
+in the work folder. If a step fails without an interruption, those before it are undone.
+A test stops an import before and after every single step.
+
+Converted songs lose the pictures inside of them, because the cover is a file. Songs that
+aren't converted keep theirs. There is no way to check the sound of lossy files.
 
 Edits to library files: clone the file, change the clone, rename over the original.
 On ZFS, cloning needs block cloning enabled; check

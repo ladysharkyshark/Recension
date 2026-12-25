@@ -9,7 +9,7 @@
 //! just like a library whose files were all deleted.
 
 use std::fmt;
-use std::io;
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -18,6 +18,7 @@ use recension_core::text::{count, printable};
 use recension_index::{Content, Index, Record, Stamp};
 
 use crate::files::{Files, Item, ItemKind};
+use crate::target::WORK;
 
 /// How many files to read before saving them.
 const BATCH: usize = 500;
@@ -194,7 +195,8 @@ pub fn scan<F: Files>(
 
 /// Finds all files, folder by folder. Returns `None` if cancelled.
 ///
-/// This skips the trash, which some disks have in their top folder. An error means
+/// This skips our unfinished files, and the trash, which some disks have in their top
+/// folder. An error means
 /// that not even the first folder can be read.
 pub(crate) fn list<F: Files>(
     files: &F,
@@ -222,7 +224,8 @@ pub(crate) fn list<F: Files>(
         let first_subfolder = folders.len();
         for Item { name, kind } in items {
             // Called `.Trash` or something like `.Trash-1000`.
-            if name.as_encoded_bytes().starts_with(b".Trash") && kind == ItemKind::Folder {
+            let is_trash = name.as_encoded_bytes().starts_with(b".Trash");
+            if (is_trash || name == WORK) && kind == ItemKind::Folder {
                 continue;
             }
             let path = folder.join(name);
@@ -239,29 +242,32 @@ pub(crate) fn list<F: Files>(
 }
 
 fn read<F: Files>(files: &F, path: PathBuf, stamp: Stamp) -> Record {
-    if FileKind::of(&path) != FileKind::Audio {
-        return Record {
+    match content(&path, || files.open(&path)) {
+        Ok(content) => Record {
             path,
             stamp,
-            content: Content::Other,
-        };
-    }
-
-    let result = files
-        .open(&path)
-        .map_err(recension_tags::Error::from)
-        .and_then(recension_tags::read);
-    let stamp = match &result {
-        // This says nothing about the file, so try again next time.
-        Err(recension_tags::Error::Io(_)) => Stamp::UNKNOWN,
-        _ => stamp,
-    };
-    Record {
-        path,
-        stamp,
-        content: match result {
-            Ok(contents) => Content::Audio(contents.audio, contents.tags),
-            Err(error) => Content::Unreadable(error.to_string()),
+            content,
         },
+        // This says nothing about the file, so try again next time.
+        Err(error) => Record {
+            path,
+            stamp: Stamp::UNKNOWN,
+            content: Content::Unreadable(recension_tags::Error::from(error).to_string()),
+        },
+    }
+}
+
+/// What the index should know about a file. Only opens it if it's music.
+pub(crate) fn content<R: Read + Seek>(
+    path: &Path,
+    open: impl FnOnce() -> io::Result<R>,
+) -> io::Result<Content> {
+    if FileKind::of(path) != FileKind::Audio {
+        return Ok(Content::Other);
+    }
+    match recension_tags::read(open()?) {
+        Ok(contents) => Ok(Content::Audio(contents.audio, contents.tags)),
+        Err(recension_tags::Error::Io(error)) => Err(error),
+        Err(error) => Ok(Content::Unreadable(error.to_string())),
     }
 }

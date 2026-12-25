@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 use image::{ImageFormat, RgbImage};
 use recension_engine::config::{Config, FirstPage, Theme};
 use recension_engine::core::library::Filter;
+use recension_engine::core::names::DEFAULT_TEMPLATE;
 use recension_engine::files::{Disk, Files, Item, ItemKind};
 use recension_engine::lossy::{self, Doubt, run::Summary};
 use recension_engine::scan::{Event, Options};
@@ -49,6 +50,10 @@ fn config(folder: &Path, lossy_copy: Option<PathBuf>) -> Config {
         covers: folder.join("covers"),
         musicbrainz: folder.join("musicbrainz"),
         last_page: folder.join("last-page"),
+        name_template: DEFAULT_TEMPLATE.to_owned(),
+        name_replacements: BTreeMap::new(),
+        trash_originals: false,
+        import: folder.join("import"),
         data: folder.join("data"),
         first_page: FirstPage::default(),
         theme: Theme::default(),
@@ -185,6 +190,10 @@ fn refuses_to_put_its_files_into_the_library() {
             covers: folder.path().join("covers"),
             musicbrainz: folder.path().join("musicbrainz"),
             last_page: folder.path().join("last-page"),
+            name_template: DEFAULT_TEMPLATE.to_owned(),
+            name_replacements: BTreeMap::new(),
+            trash_originals: false,
+            import: folder.path().join("import"),
             data: folder.path().join("data"),
             first_page: FirstPage::default(),
             theme: Theme::default(),
@@ -208,6 +217,10 @@ fn refuses_to_put_its_files_into_the_library() {
         covers: real.join("covers"),
         musicbrainz: real.join("musicbrainz"),
         last_page: real.join("last-page"),
+        name_template: DEFAULT_TEMPLATE.to_owned(),
+        name_replacements: BTreeMap::new(),
+        trash_originals: false,
+        import: real.join("import"),
         data: real.join("data"),
         first_page: FirstPage::default(),
         theme: Theme::default(),

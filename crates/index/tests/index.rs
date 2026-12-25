@@ -9,7 +9,7 @@ use recension_core::library::Unreadable;
 use recension_core::lossy::{Fingerprint, Made, Method, Origin};
 use recension_core::tags::{Entry, Tags};
 use recension_core::track::{Audio, Codec, Track};
-use recension_index::{AlbumKey, Content, Index, Pick, Record, Stamp};
+use recension_index::{AlbumKey, Arriving, Content, Index, Pick, Record, Role, Stamp};
 
 fn record(path: &str, content: Content) -> Record {
     Record {
@@ -188,4 +188,34 @@ fn never_replaces_a_choice_with_a_guess() {
     index.forget_pick(&album).unwrap();
     let left: Vec<_> = index.picks().unwrap().into_iter().collect();
     assert_eq!(left, [(other, pick(false, "other"))]);
+}
+
+#[test]
+fn remembers_albums_on_their_way() {
+    let mut index = Index::in_memory().unwrap();
+    let file = |role, path: &str| Arriving {
+        role,
+        path: path.into(),
+        stamp: record("", Content::Other).stamp,
+    };
+    let files = [
+        file(Role::New, "a/1.flac"),
+        file(Role::Original, "/downloads/1.wav"),
+        file(Role::Old, "a/1.flac"),
+    ];
+    index.announce_album(1, &files).unwrap();
+    index.announce_album(2, &files[..1]).unwrap();
+    // Numbers can't be used twice, and nothing gets mixed up.
+    assert!(index.announce_album(1, &files).is_err());
+    assert_eq!(index.arriving().unwrap()[&1], files);
+
+    index.save(&[record("a/2.flac", Content::Other)]).unwrap();
+    let new = record("a/1.flac", Content::Other);
+    let gone = [Path::new("a/1.flac"), Path::new("a/2.flac")];
+    index.settle_album(1, &[new], &gone).unwrap();
+    assert_eq!(index.load().unwrap().other_files, [Path::new("a/1.flac")]);
+    assert_eq!(index.arriving().unwrap()[&1], files[1..2]);
+    index.forget_album(1).unwrap();
+    index.forget_album(2).unwrap();
+    assert!(index.arriving().unwrap().is_empty());
 }

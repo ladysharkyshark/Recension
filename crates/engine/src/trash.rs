@@ -21,10 +21,21 @@ use rustix::fs::{CWD, RenameFlags, renameat_with};
 /// and `.trashinfo`.
 const NAME: usize = 230;
 
+/// A file in the trash.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Trashed {
+    /// Where it was.
+    original: PathBuf,
+    /// Where it is.
+    file: PathBuf,
+    /// The description next to it.
+    info: PathBuf,
+}
+
 /// Moves `file` to the trash on its own disk.
 ///
 /// `home` is the user's data folder, usually `~/.local/share`.
-pub(crate) fn trash(file: &Path, home: Option<&Path>) -> io::Result<()> {
+pub(crate) fn trash(file: &Path, home: Option<&Path>) -> io::Result<Trashed> {
     let name = file.file_name().ok_or(io::ErrorKind::InvalidInput)?;
     // Only the folder may be a link. If the file is one, the link itself goes.
     let folder = file.parent().ok_or(io::ErrorKind::InvalidInput)?;
@@ -92,7 +103,7 @@ fn shared_trash(top: &Path) -> PathBuf {
     }
 }
 
-fn move_into(trash: &Path, file: &Path, name: &OsStr, info: &[u8]) -> io::Result<()> {
+fn move_into(trash: &Path, file: &Path, name: &OsStr, info: &[u8]) -> io::Result<Trashed> {
     let name = OsStr::from_bytes(&name.as_bytes()[..name.len().min(NAME)]);
     for number in 1..10_000 {
         let mut name = name.to_owned();
@@ -111,9 +122,10 @@ fn move_into(trash: &Path, file: &Path, name: &OsStr, info: &[u8]) -> io::Result
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
             file => file?,
         };
+        let trashed = trash.join("files").join(name);
         let result = info_file
             .write_all(info)
-            .and_then(|()| rename_new(file, &trash.join("files").join(name)));
+            .and_then(|()| rename_new(file, &trashed));
         if let Err(error) = result {
             // We made it just now, and it describes a file that isn't there.
             fs::remove_file(&info_path)?;
@@ -122,9 +134,24 @@ fn move_into(trash: &Path, file: &Path, name: &OsStr, info: &[u8]) -> io::Result
             }
             return Err(error);
         }
-        return Ok(());
+        return Ok(Trashed {
+            original: file.to_owned(),
+            file: trashed,
+            info: info_path,
+        });
     }
     Err(io::ErrorKind::AlreadyExists.into())
+}
+
+/// Moves a file back to where it was, unless there's another one now.
+pub(crate) fn restore(trashed: &Trashed) -> io::Result<()> {
+    if let Some(folder) = trashed.original.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    rename_new(&trashed.file, &trashed.original)?;
+    // Without the file, this describes nothing. It's fine if it stays.
+    let _ = fs::remove_file(&trashed.info);
+    Ok(())
 }
 
 /// Renames a file, unless there's already something at `to`.
@@ -208,6 +235,20 @@ mod tests {
             "five"
         );
         assert_eq!(fs::read_dir(home.join("Trash/info")).unwrap().count(), 4);
+    }
+
+    #[test]
+    fn gives_files_back() {
+        let (_folder, home, file) = setup();
+        let trashed = trash(&file, Some(&home)).unwrap();
+        fs::write(&file, "two").unwrap();
+        assert!(restore(&trashed).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "two");
+        fs::remove_file(&file).unwrap();
+        restore(&trashed).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one");
+        assert_eq!(fs::read_dir(home.join("Trash/files")).unwrap().count(), 0);
+        assert_eq!(fs::read_dir(home.join("Trash/info")).unwrap().count(), 0);
     }
 
     #[test]

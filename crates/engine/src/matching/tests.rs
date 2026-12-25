@@ -12,9 +12,9 @@ use serde_json::{Value, json};
 
 use super::*;
 
-const SOUVLAKI: &str = "aaaaaaaa-0000-4000-8000-000000000000";
-const SOUVLAKI_US: &str = "aaaaaaaa-0000-4000-8000-000000000001";
-const SOUVLAKI_JP: &str = "aaaaaaaa-0000-4000-8000-000000000002";
+pub(crate) const SOUVLAKI: &str = "aaaaaaaa-0000-4000-8000-000000000000";
+pub(crate) const SOUVLAKI_US: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+pub(crate) const SOUVLAKI_JP: &str = "aaaaaaaa-0000-4000-8000-000000000002";
 /// It became part of the Japanese one.
 const SOUVLAKI_MERGED: &str = "aaaaaaaa-0000-4000-8000-000000000003";
 /// Something else with the same title.
@@ -22,13 +22,15 @@ const COOKING: &str = "bbbbbbbb-0000-4000-8000-000000000000";
 const COOKING_CD: &str = "bbbbbbbb-0000-4000-8000-000000000001";
 const GONE: &str = "cccccccc-0000-4000-8000-000000000000";
 
-const SONGS: [&str; 3] = ["Alison", "Machine Gun", "40 Days"];
+pub(crate) const SONGS: [&str; 3] = ["Alison", "Machine Gun", "40 Days"];
 
 /// Answers with the first of these whose text is in the URL. Without one, there's
 /// nothing to be found.
-struct FakeWeb {
-    special: Vec<(&'static str, RawResponse)>,
-    requests: Mutex<Vec<String>>,
+pub(crate) struct FakeWeb {
+    pub(crate) special: Vec<(&'static str, RawResponse)>,
+    pub(crate) requests: Mutex<Vec<String>>,
+    /// How long every song is, in milliseconds.
+    pub(crate) length: u32,
 }
 
 impl BlockingTransport for FakeWeb {
@@ -43,6 +45,9 @@ impl BlockingTransport for FakeWeb {
         if let Some((_, reply)) = self.special.iter().find(|(part, _)| url.contains(part)) {
             return Ok(reply.clone());
         }
+        let release = |id, group, artist, country, songs| {
+            release(id, group, artist, country, songs, self.length)
+        };
         let us = release(SOUVLAKI_US, SOUVLAKI, "Slowdive", "US", &SONGS);
         let jp = release(SOUVLAKI_JP, SOUVLAKI, "Slowdive", "JP", &SONGS);
         let cooking = release(COOKING_CD, COOKING, "Chefs", "GR", &["Pork", "Pita"]);
@@ -76,7 +81,7 @@ impl BlockingTransport for FakeWeb {
     }
 }
 
-fn status(status: u16) -> RawResponse {
+pub(crate) fn status(status: u16) -> RawResponse {
     RawResponse::new(status, Headers::new(), b"{}".to_vec())
 }
 
@@ -84,14 +89,21 @@ fn ok(body: &Value) -> RawResponse {
     RawResponse::new(200, Headers::new(), body.to_string().into_bytes())
 }
 
-fn release(id: &str, group: &str, artist: &str, country: &str, songs: &[&str]) -> Value {
+fn release(
+    id: &str,
+    group: &str,
+    artist: &str,
+    country: &str,
+    songs: &[&str],
+    length: u32,
+) -> Value {
     let tracks = songs.iter().enumerate().map(|(position, title)| {
         json!({
             "id": format!("{position:08}-0000-4000-8000-000000000000"),
             "number": (position + 1).to_string(),
             "position": position + 1,
             "title": title,
-            "length": 200_000,
+            "length": length,
         })
     });
     json!({
@@ -100,7 +112,9 @@ fn release(id: &str, group: &str, artist: &str, country: &str, songs: &[&str]) -
         "status": "Official",
         "country": country,
         "date": "1993",
-        "release-group": {"id": group, "title": "Souvlaki"},
+        "release-group": {
+            "id": group, "title": "Souvlaki", "first-release-date": "1993",
+        },
         "artist-credit": [{"name": artist, "artist": {
             "id": GONE, "name": artist, "sort-name": artist,
         }}],
@@ -152,6 +166,24 @@ struct Setup {
     preferences: Preferences,
 }
 
+pub(crate) fn client<'a>(web: &Arc<FakeWeb>, cancel: &'a AtomicBool) -> Client<'a, Arc<FakeWeb>> {
+    let user_agent = UserAgent::new("test", "0", Contact::url("https://example.com"));
+    let api = ClientBuilder::blocking()
+        .user_agent(user_agent.unwrap())
+        .transport(Arc::clone(web))
+        // This never gets to the real one.
+        .throttle(Throttle::disabled())
+        .i_have_permission_to_exceed_rate_limit()
+        .retry(RetryPolicy::default().with_backoff(Duration::ZERO, Duration::ZERO))
+        .build();
+    Client {
+        api: api.unwrap(),
+        cache: Cache::in_memory().unwrap(),
+        refresh: false,
+        cancel,
+    }
+}
+
 impl Setup {
     fn new(special: Vec<(&'static str, RawResponse)>) -> Self {
         Self {
@@ -160,27 +192,14 @@ impl Setup {
             web: Arc::new(FakeWeb {
                 special,
                 requests: Mutex::default(),
+                length: 200_000,
             }),
             preferences: Preferences::default(),
         }
     }
 
     fn client(&self) -> Client<'_, Arc<FakeWeb>> {
-        let user_agent = UserAgent::new("test", "0", Contact::url("https://example.com"));
-        let api = ClientBuilder::blocking()
-            .user_agent(user_agent.unwrap())
-            .transport(Arc::clone(&self.web))
-            // This never gets to the real one.
-            .throttle(Throttle::disabled())
-            .i_have_permission_to_exceed_rate_limit()
-            .retry(RetryPolicy::default().with_backoff(Duration::ZERO, Duration::ZERO))
-            .build();
-        Client {
-            api: api.unwrap(),
-            cache: Cache::in_memory().unwrap(),
-            refresh: false,
-            cancel: &self.cancel,
-        }
+        client(&self.web, &self.cancel)
     }
 
     fn match_missing(&self, library: &Library, again: bool) -> Result<Summary, crate::Error> {

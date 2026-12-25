@@ -6400,6 +6400,7 @@ dependencies = [
  "recension-musicbrainz",
  "recension-tags",
  "recension-testkit",
+ "recension-web",
  "rustix",
  "serde",
  "serde_json",

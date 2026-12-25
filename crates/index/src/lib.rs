@@ -1,12 +1,12 @@
 //! Remembers what is in a music library, so that it doesn't have to be read
 //! again every time.
 //!
-//! The index records what was on disk, what we put into the lossy copy, and which
-//! releases the albums are. Deleting it costs a new scan, a new copy, and the
+//! The index records what was on disk, what we put into the lossy copy, which
+//! releases the albums are, and which albums are on their way into the library. Deleting it costs a new scan, a new copy, and the
 //! releases that someone chose by hand.
 #![forbid(unsafe_code)]
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -28,10 +28,11 @@ const READER: i64 = 2;
 
 /// Each entry takes the database one version further. Once released, never change
 /// one. Add another instead.
-const MIGRATIONS: [&str; 3] = [
+const MIGRATIONS: [&str; 4] = [
     include_str!("schema.sql"),
     include_str!("made.sql"),
     include_str!("pick.sql"),
+    include_str!("arriving.sql"),
 ];
 
 /// Why the index can't be used.
@@ -92,6 +93,40 @@ pub struct Pick {
     pub is_chosen: bool,
     /// Whatever the engine wants to remember about it.
     pub details: String,
+}
+
+/// A file that has to do with an album on its way into the library.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Arriving {
+    /// What happens to it.
+    pub role: Role,
+    /// Where it is or will be. Relative to the library's folder, except for originals.
+    pub path: PathBuf,
+    /// Its state. For a new file, that's the prepared one.
+    pub stamp: Stamp,
+}
+
+/// What happens to an [`Arriving`] file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// It gets into the library.
+    New,
+    /// It's in the library and has to make space.
+    Old,
+    /// The new files were made from it, so it isn't needed anymore.
+    Original,
+}
+
+impl Role {
+    const ALL: [Self; 3] = [Self::New, Self::Old, Self::Original];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::New => "new",
+            Self::Old => "old",
+            Self::Original => "original",
+        }
+    }
 }
 
 /// Everything in the index, ready for
@@ -324,6 +359,95 @@ impl Index {
             save_made(&changes, output, made, false)?;
         }
         Ok(changes.commit()?)
+    }
+
+    /// The albums that are on their way into the library, by number. After an
+    /// interruption, they may be in there already, or only a part of them.
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails, or the index is damaged.
+    pub fn arriving(&self) -> Result<BTreeMap<u32, Vec<Arriving>>, Error> {
+        let mut query = self
+            .db
+            .prepare("SELECT * FROM arriving ORDER BY album, position")?;
+        let mut rows = query.query([])?;
+        let mut albums: BTreeMap<u32, Vec<Arriving>> = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            let role: String = row.get("role")?;
+            let role = Role::ALL.into_iter().find(|known| known.name() == role);
+            albums.entry(row.get("album")?).or_default().push(Arriving {
+                role: role.ok_or(Error::Damaged("unknown role"))?,
+                path: path(row, "path")?,
+                stamp: stamp(row)?,
+            });
+        }
+        Ok(albums)
+    }
+
+    /// Remembers that an album is about to get into the library. The order of the
+    /// files stays. Afterwards, call [`settle_album`](Self::settle_album).
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails, or there's already an album with this number. Then nothing
+    /// has changed.
+    pub fn announce_album(&mut self, album: u32, files: &[Arriving]) -> Result<(), Error> {
+        let changes = self.db.transaction()?;
+        for (position, file) in files.iter().enumerate() {
+            changes
+                .prepare_cached(
+                    "INSERT INTO arriving
+                     VALUES (:album, :position, :role, :path, :size, :modified, :changed)",
+                )?
+                .execute(named_params! {
+                    ":album": album,
+                    ":position": position,
+                    ":role": file.role.name(),
+                    ":path": file.path.as_os_str().as_bytes(),
+                    ":size": file.stamp.size,
+                    ":modified": file.stamp.modified,
+                    ":changed": file.stamp.changed,
+                })?;
+        }
+        Ok(changes.commit()?)
+    }
+
+    /// Remembers that an album is in the library now, that `gone` aren't anymore, and
+    /// that only its originals are left to take care of.
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails. Then nothing has changed.
+    pub fn settle_album(
+        &mut self,
+        album: u32,
+        records: &[Record],
+        gone: &[&Path],
+    ) -> Result<(), Error> {
+        let changes = self.db.transaction()?;
+        for path in gone {
+            forget(&changes, path)?;
+        }
+        for record in records {
+            save(&changes, record)?;
+        }
+        changes.execute(
+            "DELETE FROM arriving WHERE album = ? AND role <> ?",
+            params![album, Role::Original.name()],
+        )?;
+        Ok(changes.commit()?)
+    }
+
+    /// Forgets that an album was on its way into the library.
+    ///
+    /// # Errors
+    ///
+    /// If SQLite fails.
+    pub fn forget_album(&self, album: u32) -> Result<(), Error> {
+        self.db
+            .execute("DELETE FROM arriving WHERE album = ?", [album])?;
+        Ok(())
     }
 
     /// Which releases the albums are, as far as we know.

@@ -50,6 +50,16 @@ pub fn decode(content: &[u8]) -> Result<Picture, ImageError> {
     Ok(Picture { pixels, profile })
 }
 
+/// The usual extension for this kind of picture, judging by its content.
+#[must_use]
+pub fn extension(content: &[u8]) -> Option<&'static str> {
+    guess_format(content)
+        .ok()?
+        .extensions_str()
+        .first()
+        .copied()
+}
+
 /// Makes a picture fit into a square of this size. It never gets larger.
 #[must_use]
 pub fn shrink(picture: DynamicImage, size: u32) -> RgbImage {
