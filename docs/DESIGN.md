@@ -106,6 +106,14 @@ the same to the last byte, and so does everything else that isn't a tag we know.
 - The result is always read again. If a tag didn't survive, or a file is too unusual to be
   sure, that's an error and there is no new file.
 
+## Converting
+
+`Audio::conversion` says which FLAC file a song becomes, and `recension_codec::to_flac`
+makes it, in memory. Going down to 16 bits adds triangular dither without noise shaping,
+unless every sample fits already, like in files that are 24-bit in name only. The noise is
+the same every time, so a song always gives the same file. The new file is decoded again
+and compared with the samples that went into the encoder.
+
 ## Release matching
 
 Two questions, one after the other, so that a matching label can't make up for the
