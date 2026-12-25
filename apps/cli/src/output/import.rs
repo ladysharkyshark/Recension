@@ -4,7 +4,7 @@ use std::io::{self, Write};
 
 use recension_engine::core::import::Content;
 use recension_engine::core::lyrics::has_timestamps;
-use recension_engine::core::text::{count, printable};
+use recension_engine::core::text::{count, printable, size};
 use recension_engine::core::track::Audio;
 use recension_engine::import::run::Summary;
 use recension_engine::import::{Album, CoverOrigin, Import, Plan, Planned, Status};
@@ -198,32 +198,26 @@ fn changes(
         writeln!(out, "   ! {note}")?;
     }
 
-    let songs: Vec<Vec<Change>> = (0..album.songs.len())
-        .map(|song| album.changes(song))
-        .collect();
+    let (shared, songs) = album.all_changes();
     let show = |change: &Change| {
         let (now, after) = (change.now.join("; "), change.after.join("; "));
         let now = if now.is_empty() { "-".to_owned() } else { now };
         printable(&format!("{}: {now} → {after}", change.name))
     };
     let is_shown = |change: &&Change| all_tags || !change.now.is_empty();
-    let is_shared = |change: &Change| songs.iter().all(|song| song.contains(change));
-    let first = songs.first().into_iter().flatten();
-    for change in first.filter(is_shown).filter(|change| is_shared(change)) {
+    for change in shared.iter().filter(is_shown) {
         writeln!(out, "   tag    {}", show(change))?;
     }
     for (song, changes) in songs.iter().enumerate() {
-        let own = changes.iter().filter(is_shown);
-        for change in own.filter(|change| !is_shared(change)) {
+        for change in changes.iter().filter(is_shown) {
             writeln!(out, "   tag    song {}, {}", song + 1, show(change))?;
         }
     }
-    let new = songs
-        .iter()
-        .flatten()
-        .filter(|change| change.now.is_empty());
+    let is_new = |change: &&Change| change.now.is_empty();
+    let new = shared.iter().filter(is_new).count() * songs.len()
+        + songs.iter().flatten().filter(is_new).count();
     if !all_tags {
-        writeln!(out, "   and {}", count(new.count(), "new tag"))?;
+        writeln!(out, "   and {}", count(new, "new tag"))?;
     }
     Ok(())
 }
@@ -242,14 +236,4 @@ pub fn summary(out: &mut impl Write, import: &Import, summary: &Summary) -> io::
         )?;
     }
     kept_originals(out, &summary.kept_originals)
-}
-
-/// Like `1.2 GB`.
-fn size(bytes: u64) -> String {
-    let megabytes = bytes.div_ceil(1_000_000);
-    if megabytes < 1000 {
-        format!("{megabytes} MB")
-    } else {
-        format!("{:.1} GB", megabytes as f64 / 1000.0)
-    }
 }

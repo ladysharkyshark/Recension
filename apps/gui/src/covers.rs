@@ -231,7 +231,7 @@ fn bytes(picture: &Picture) -> usize {
 }
 
 /// Turns a picture into what the graphics card wants.
-fn prepare(picture: &RgbImage) -> Picture {
+pub fn prepare(picture: &RgbImage) -> Picture {
     let [red, green, blue] = covers::accent(picture, CONTRAST).map(u32::from);
     let (width, height) = picture.dimensions();
     let bgra = picture

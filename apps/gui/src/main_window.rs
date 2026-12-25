@@ -32,6 +32,7 @@ use recension_engine::{Engine, Error, RunningScan};
 use crate::artists::Artists;
 use crate::covers::{CoverStore, Loaded};
 use crate::folder::{Chosen, FolderField};
+use crate::import::Importing;
 use crate::info::{self, Selected, Tab};
 use crate::list::List;
 use crate::lossy::Lossy;
@@ -82,7 +83,10 @@ pub struct MainWindow {
     is_loading: bool,
     is_first_load: bool,
     pub scan: Option<CurrentScan>,
+    #[cfg(feature = "driver")]
+    pub clicked: Option<gpui_kit::Point<Pixels>>,
     pub lossy: Lossy,
+    pub importing: Importing,
     pub releases: Releases,
     message: Option<Message>,
     sidebar: Entity<Part>,
@@ -153,6 +157,7 @@ impl MainWindow {
             }),
         ];
         let releases = Releases::new(&engine.config().countries, window, cx);
+        let importing = Importing::new(&engine.config().name_template, window, cx);
         let mut this = Self {
             engine,
             folders,
@@ -176,7 +181,10 @@ impl MainWindow {
             is_loading: false,
             is_first_load: true,
             scan: None,
+            #[cfg(feature = "driver")]
+            clicked: None,
             lossy: Lossy::default(),
+            importing,
             releases,
             message: None,
             sidebar: Part::new(|this, _, cx| this.render_sidebar(cx).into_any_element(), cx),
@@ -215,7 +223,7 @@ impl MainWindow {
             Page::Albums => Some(FirstPage::Albums),
             Page::Tracks => Some(FirstPage::Tracks),
             Page::ToFix(_) => Some(FirstPage::ToFix),
-            Page::Release | Page::LossyCopy | Page::Settings => None,
+            Page::Release | Page::Import | Page::LossyCopy | Page::Settings => None,
         };
         if let Some(page) = to_remember {
             // If this fails, it only starts with another page next time.
@@ -279,7 +287,7 @@ impl MainWindow {
                 self.fill_table(Kind::Album, found.albums, cx);
             }
             Page::Tracks => self.fill_table(Kind::Track, found.tracks, cx),
-            Page::Release | Page::LossyCopy | Page::Settings => {}
+            Page::Release | Page::Import | Page::LossyCopy | Page::Settings => {}
             Page::ToFix(ProblemKind::Unreadable) => {
                 let files = found.unreadable.into_iter();
                 self.queue = files.map(Selected::Unreadable).collect();
@@ -356,7 +364,7 @@ impl MainWindow {
             let library = engine.library()?;
             let covers = engine.covers(&library)?;
             let picks = engine.picks(&library)?;
-            Ok((library, covers, picks))
+            Ok((library, covers, picks, engine.has_unfinished_import()?))
         });
         cx.spawn(async move |this, cx| {
             let library = library.await;
@@ -370,7 +378,8 @@ impl MainWindow {
     fn on_loaded(&mut self, loaded: Result<FromIndex, Error>, cx: &mut Context<Self>) {
         self.is_loading = false;
         match loaded {
-            Ok((library, covers, picks)) => {
+            Ok((library, covers, picks, is_unfinished)) => {
+                self.importing.is_unfinished = is_unfinished;
                 self.selected = self
                     .selected
                     .and_then(|selected| find_again(selected, &self.library, &library));
@@ -516,6 +525,9 @@ impl MainWindow {
                     .child(printable(&folder.to_string_lossy()))
             }));
         }
+        if self.page == Page::Import {
+            return bar.child(self.render_import_steps(cx));
+        }
         if self.page == Page::Release {
             return bar.child(self.render_look_up(cx));
         }
@@ -537,7 +549,7 @@ impl MainWindow {
                 .outline()
                 .tooltip("Look for new and changed files")
                 .loading(self.scan.is_some())
-                .disabled(self.lossy.is_busy() || self.releases.finding.is_some())
+                .disabled(self.scan.is_none() && self.is_busy())
                 .on_click(cx.listener(|this, _, _, cx| this.start_scan(cx))),
         )
     }
@@ -632,7 +644,7 @@ impl MainWindow {
             Page::Tracks => (self.table.read(cx).delegate().positions.len(), "track"),
             Page::ToFix(ProblemKind::Unreadable) => (self.queue.len(), "unreadable file"),
             Page::ToFix(_) => (self.queue.len(), "album"),
-            Page::Release | Page::LossyCopy | Page::Settings => {
+            Page::Release | Page::Import | Page::LossyCopy | Page::Settings => {
                 (self.library.tracks().len(), "track")
             }
         };
@@ -675,7 +687,8 @@ impl MainWindow {
     }
 
     fn render_content(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if !matches!(self.page, Page::LossyCopy | Page::Settings) && self.is_empty() {
+        if !matches!(self.page, Page::Import | Page::LossyCopy | Page::Settings) && self.is_empty()
+        {
             let is_busy = self.is_loading || self.scan.is_some();
             return v_flex()
                 .size_full()
@@ -706,6 +719,7 @@ impl MainWindow {
             self.info_cover(window, cx);
         }
         match self.page {
+            Page::Import => self.render_import(window, cx),
             Page::LossyCopy => self.render_lossy(cx),
             Page::Settings => self.render_settings(cx),
             Page::Release => self.render_release(cx),
@@ -720,7 +734,9 @@ impl MainWindow {
     /// Whether the page has details about the selected thing next to it.
     fn has_details(&self) -> bool {
         match self.page {
-            Page::Release | Page::LossyCopy | Page::Settings | Page::ToFix(_) => false,
+            Page::Release | Page::Import | Page::LossyCopy | Page::Settings | Page::ToFix(_) => {
+                false
+            }
             Page::Artists | Page::Albums | Page::Tracks => !self.is_empty(),
         }
     }
@@ -738,6 +754,7 @@ impl Render for MainWindow {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_drop(cx.listener(Self::on_drop))
             .on_action(cx.listener(|this, _: &Scan, _, cx| this.start_scan(cx)))
             .on_action(cx.listener(|this, _: &Search, window, cx| {
                 this.search
@@ -788,11 +805,16 @@ impl Render for MainWindow {
                     ),
             )
             .child(StatusBar::new().px_3().child(self.render_status(cx)))
+            .map(|view| {
+                #[cfg(feature = "driver")]
+                let view = self.show_clicks(view, cx);
+                view
+            })
     }
 }
 
 /// What comes from the index at once.
-type FromIndex = (Library, Covers, HashMap<usize, Pick>);
+type FromIndex = (Library, Covers, HashMap<usize, Pick>, bool);
 
 fn render_finding(finding: &Finding, cx: &Context<MainWindow>) -> impl IntoElement + use<> {
     let (text, value) = match &finding.newest {

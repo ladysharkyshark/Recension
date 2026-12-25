@@ -1,10 +1,11 @@
 //! Brings new albums into the library.
 //!
-//! 1. [`Engine::open_import`] reads folders with new music, and finds out which releases
-//!    the albums are. It also looks for lyrics and covers.
-//! 2. Someone looks at each [`Album`], and answers its questions.
-//! 3. [`Import::plan`] shows every file that would get into the library.
-//! 4. [`Import::run`] does it, for all albums without open questions.
+//! 1. [`Engine::open_import`] reads folders with new music.
+//! 2. [`Import::find_releases`] finds out which releases the albums are. It also looks
+//!    for lyrics and covers.
+//! 3. Someone looks at each [`Album`], and answers its questions.
+//! 4. [`Import::plan`] shows every file that would get into the library.
+//! 5. [`Import::run`] does it, for all albums without open questions.
 //!
 //! Before the last step, nothing changes. The originals only ever go to the trash, and
 //! only if a setting says so.
@@ -166,28 +167,14 @@ impl Space {
 }
 
 impl Engine {
-    /// Reads the music in these folders and finds out what it is. First, this finishes
-    /// an interrupted import, if there is one.
+    /// Reads the music in these folders, without going online. First, this finishes an
+    /// interrupted import, if there is one.
     ///
     /// The result is `None` if cancelled.
     #[must_use = "dropping this cancels it"]
     pub fn open_import(&self, folders: Vec<PathBuf>) -> Running<Event, Option<Import>> {
         let engine = self.clone();
-        Running::start(move |report, cancel| {
-            let Some(mut import) = engine.read_import(&folders, report, cancel)? else {
-                return Ok(None);
-            };
-            let client = engine.client(cancel, false)?;
-            let web = web(cancel);
-            let is_done = look_up_all(
-                &client,
-                &web,
-                &mut import.albums,
-                &engine.preferences(),
-                report,
-            );
-            Ok(is_done.then_some(import))
-        })
+        Running::start(move |report, cancel| engine.read_import(&folders, report, cancel))
     }
 
     /// Whether an import was interrupted, and a part of an album may be in the library.
@@ -257,7 +244,6 @@ impl Engine {
         Ok(run::finish(index, &sources, &work, &library)?)
     }
 
-    /// Reads everything, without going online.
     fn read_import(
         &self,
         folders: &[PathBuf],
@@ -330,6 +316,16 @@ impl Import {
         &self.library
     }
 
+    /// Uses these settings from now on, for the names and the originals.
+    ///
+    /// # Panics
+    ///
+    /// If they have another library.
+    pub fn use_settings(&mut self, engine: &Engine) {
+        assert_eq!(engine.config.library, self.engine.config.library);
+        self.engine = engine.clone();
+    }
+
     /// Adds all albums in a folder. Returns `false` if cancelled.
     fn read_folder(
         &mut self,
@@ -396,6 +392,21 @@ impl Import {
             self.albums.push(new.read(&library, album));
         }
         Ok(true)
+    }
+
+    /// Finds out which releases the albums are, and looks for lyrics and covers. Leaves
+    /// out skipped albums, and those that have a release already. The result replaces [`albums`](Self::albums), and it's `None`
+    /// if cancelled.
+    #[must_use = "dropping this cancels it"]
+    pub fn find_releases(&self) -> Running<Event, Option<Vec<Album>>> {
+        let mut albums = self.albums.clone();
+        let engine = self.engine.clone();
+        Running::start(move |report, cancel| {
+            let client = engine.client(cancel, false)?;
+            let web = web(cancel);
+            let is_done = look_up_all(&client, &web, &mut albums, &engine.preferences(), report);
+            Ok(is_done.then_some(albums))
+        })
     }
 
     /// Looks again for whatever depends on the release of an album: its credits, and
@@ -750,8 +761,12 @@ fn look_up_all<T: BlockingTransport + 'static, W: Transport>(
     report: impl Fn(Event),
 ) -> bool {
     let mut online = Online::new(client, web);
-    let total = albums.len();
-    for (done, album) in albums.iter_mut().enumerate() {
+    let is_new = |album: &Album| {
+        !album.is_skipped && !album.is_confirmed && album.matches.candidates.is_empty()
+    };
+    let total = albums.iter().filter(|album| is_new(album)).count();
+    let wanted = albums.iter_mut().filter(|album| is_new(album));
+    for (done, album) in wanted.enumerate() {
         let title = album.title();
         report(Event::LookingUp { done, total, title });
         let mut failure = None;

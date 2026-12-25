@@ -22,6 +22,7 @@ pub enum Page {
     ToFix(ProblemKind),
     /// Not in the sidebar, because it's about one album.
     Release,
+    Import,
     LossyCopy,
     Settings,
 }
@@ -34,6 +35,7 @@ impl Page {
             Self::Tracks => "Tracks",
             Self::ToFix(kind) => title(kind),
             Self::Release => "Release",
+            Self::Import => "Import",
             Self::LossyCopy => "Lossy copy",
             Self::Settings => "Settings",
         }
@@ -54,6 +56,17 @@ impl MainWindow {
         .map(|(page, icon, count)| self.sidebar_item(page, count, cx).icon(icon));
         let footer = v_flex()
             .w_full()
+            .child(
+                self.footer_item("import", Page::Import, IconName::Import, cx)
+                    .children(self.importing.status().map(|status| {
+                        div()
+                            .flex_1()
+                            .text_right()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(status)
+                    })),
+            )
             .child(self.footer_item("lossy-copy", Page::LossyCopy, IconName::Smartphone, cx))
             .child(self.footer_item("settings", Page::Settings, IconName::Settings, cx));
         let to_fix = ProblemKind::ALL.iter().zip(self.counts);
@@ -82,7 +95,7 @@ impl MainWindow {
         page: Page,
         icon: IconName,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> impl ParentElement + IntoElement + use<> {
         let is_open = self.page == page;
         let theme = cx.theme();
         let (accent, foreground) = (theme.sidebar_accent, theme.sidebar_accent_foreground);

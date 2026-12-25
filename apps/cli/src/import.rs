@@ -44,6 +44,10 @@ pub fn run(
         bail!("stopped before importing anything");
     };
     output::problems(out, &import)?;
+    let Some(albums) = session.wait(import.find_releases(), progress)? else {
+        bail!("stopped before importing anything");
+    };
+    import.albums = albums;
     for position in 0..import.albums.len() {
         output::album(out, position, &import.albums[position])?;
         if mode == Mode::Ask

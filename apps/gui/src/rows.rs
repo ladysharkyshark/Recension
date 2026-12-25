@@ -10,6 +10,7 @@ use gpui_kit::{AnyElement, App, Context, Entity, Pixels, SharedString, Window, d
 use recension_engine::core::library::{Album, Library};
 use recension_engine::core::tags::Key;
 use recension_engine::core::text::{duration, printable};
+use recension_engine::core::track::Audio;
 
 use crate::covers::{self, CoverStore};
 use crate::problems::{badge, label};
@@ -70,7 +71,7 @@ impl Rows {
                     }
                     1 => album.year.map(|year| year.to_string()).unwrap_or_default(),
                     2 => album.tracks.len().to_string(),
-                    3 => short_format(&self.library, album),
+                    3 => short_format(self.library.shared_format(album)),
                     _ => self.library.describe_problems(album),
                 }
             }
@@ -214,8 +215,8 @@ impl TableDelegate for Rows {
 }
 
 /// Like `FLAC 16/44.1`, which fits in a column.
-fn short_format(library: &Library, album: &Album) -> String {
-    let Some(audio) = library.shared_format(album) else {
+pub fn short_format(audio: Option<&Audio>) -> String {
+    let Some(audio) = audio else {
         return "Mixed".to_owned();
     };
     let rate = f64::from(audio.sample_rate) / 1000.;

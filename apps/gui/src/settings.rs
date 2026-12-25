@@ -25,7 +25,10 @@ const BITRATES: [(u16, &str, &str); 5] = [
 impl MainWindow {
     /// Whether something is using the folders or changing the index.
     pub const fn is_busy(&self) -> bool {
-        self.scan.is_some() || self.lossy.is_busy() || self.releases.finding.is_some()
+        self.scan.is_some()
+            || self.lossy.is_busy()
+            || self.releases.finding.is_some()
+            || self.importing.is_busy()
     }
 
     pub fn change_setting(&mut self, change: &Change, window: &mut Window, cx: &mut Context<Self>) {
@@ -52,8 +55,10 @@ impl MainWindow {
                 }
                 apply_theme(self.engine.config().theme, window, cx);
                 if is_elsewhere {
+                    self.importing.reset();
                     self.start_scan(cx);
                 }
+                self.update_import_settings();
                 None
             }
             Err(error) => Some(sentence(&error.to_string()).into()),
@@ -117,6 +122,27 @@ impl MainWindow {
                 "Preferred countries",
                 "Two-letter codes. XW is worldwide. They decide if several releases fit equally well",
                 div().w(px(160.)).child(self.render_countries()),
+                cx,
+            ))
+            .child(section("Import"))
+            .child(setting(
+                "Names",
+                "Parts in {} are left out if they'd be empty",
+                div().w(px(460.)).child(self.render_template()),
+                cx,
+            ))
+            .child(setting(
+                "Original files",
+                "What happens to them once their album is in the library",
+                choices(
+                    "trash-originals",
+                    &[
+                        ("keep-originals", "Stay", !config.trash_originals),
+                        ("trash-them", "Go to the trash", config.trash_originals),
+                    ],
+                    |index| Change::TrashOriginals(index == 1),
+                    cx,
+                ),
                 cx,
             ))
             .child(section("Lossy copy"))

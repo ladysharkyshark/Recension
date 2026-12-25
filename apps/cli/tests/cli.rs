@@ -7,7 +7,7 @@ use std::process::{Command, Output, Stdio};
 
 use recension_engine::core::names::DEFAULT_TEMPLATE;
 use recension_testkit::flac::Flac;
-use recension_testkit::musicbrainz::{FIRST, GROUP, SECOND, album, save_answers};
+use recension_testkit::musicbrainz::{FIRST, SECOND, album, save_answers, write_new_album};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -469,32 +469,9 @@ fn new_music() -> Home {
     let home = homogenic();
     fs::remove_dir_all(home.path().join("music/H")).unwrap();
     home.write("music/other.flac", &Flac::default().build());
-    let samples = [100, -100].repeat(44_100);
-    let titles = ["Hunter", "Jóga"];
-    for (index, title) in titles.iter().enumerate() {
-        let tags = [
-            format!("TITLE={title}"),
-            format!("TRACKNUMBER={}", index + 1),
-            "ARTIST=Bjork".to_owned(),
-            "ALBUM=Homogenic".to_owned(),
-            format!("MUSICBRAINZ_RELEASEGROUPID={GROUP}"),
-        ];
-        let song = Flac::default().comments(tags).sound(&samples);
-        home.write(&format!("new music/{index}.flac"), &song.build());
-        let lyrics = format!("[00:00.10]{title}");
-        home.write(&format!("new music/{index}.lrc"), lyrics.as_bytes());
-    }
-    home.write("new music/cover.png", PNG);
-    home.write("new music/rip.log", b"all good");
+    write_new_album(&home.path().join("new music"));
     home
 }
-
-/// The smallest picture.
-const PNG: &[u8] =
-    b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\
-    \x00\x00\x00\x01\x08\x00\x00\x00\x00\x3a\x7e\x9b\x55\x00\x00\x00\x0a\x49\x44\x41\
-    \x54\x78\x9c\x63\x60\x00\x00\x00\x02\x00\x01\x48\xaf\xa4\x71\x00\x00\x00\x00\x49\
-    \x45\x4e\x44\xae\x42\x60\x82";
 
 const NEW_FILES: [&str; 5] = [
     "01 - Hunter.flac",

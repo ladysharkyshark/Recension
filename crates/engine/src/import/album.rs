@@ -240,6 +240,20 @@ impl Album {
         changes(&self.songs[song].tags, &fields)
     }
 
+    /// All [`changes`](Self::changes): those that every song has in common, and the
+    /// others of each song.
+    #[must_use]
+    pub fn all_changes(&self) -> (Vec<Change>, Vec<Vec<Change>>) {
+        let songs = 0..self.songs.len();
+        let mut songs: Vec<_> = songs.map(|song| self.changes(song)).collect();
+        let mut shared = songs.first().cloned().unwrap_or_default();
+        shared.retain(|change| songs.iter().all(|song| song.contains(change)));
+        for song in &mut songs {
+            song.retain(|change| !shared.contains(change));
+        }
+        (shared, songs)
+    }
+
     /// The tags that the song at this position will have.
     #[must_use]
     pub fn tags(&self, song: usize) -> Tags {

@@ -12,14 +12,15 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, StyledExt, h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::{
-    AnyElement, Context, Div, Entity, SharedString, Stateful, Subscription, TestSupportExt, Window,
-    div, px,
+    AnyElement, Context, Div, ElementId, Entity, SharedString, Stateful, Subscription,
+    TestSupportExt, Window, div, px,
 };
 use recension_engine::Running;
 use recension_engine::config::Change;
 use recension_engine::core::text::{count, duration, printable};
+use recension_engine::matching::releases::Files;
 use recension_engine::matching::releases::pick::{Candidate, IdDoubt, Verdict};
-use recension_engine::matching::releases::preview::{self, Gap, Line, TagChange};
+use recension_engine::matching::releases::preview::{self, Gap, Line};
 use recension_engine::matching::releases::release::Release;
 use recension_engine::matching::{Event, Matched, Pick, Summary};
 
@@ -342,7 +343,7 @@ impl MainWindow {
             .outline()
             .tooltip("Look for all albums without a release on MusicBrainz")
             .loading(self.releases.finding.is_some())
-            .disabled(self.scan.is_some() || self.lossy.is_busy())
+            .disabled(self.releases.finding.is_none() && self.is_busy())
             .on_click(cx.listener(|this, _, _, cx| this.find_releases(cx)))
     }
 
@@ -412,7 +413,7 @@ impl MainWindow {
                     div().flex_1().min_w_0().h_full().child(
                         div()
                             .size_full()
-                            .child(render_candidate(matched, candidate, cx))
+                            .child(render_candidate(&matched.files, candidate, cx))
                             .overflow_y_scrollbar(),
                     ),
                 )
@@ -476,47 +477,7 @@ impl MainWindow {
         } else {
             Some("Best match")
         };
-        let when = [
-            release.date.clone().unwrap_or_default(),
-            release.countries.join(" "),
-        ];
-        let when: Vec<_> = when.into_iter().filter(|text| !text.is_empty()).collect();
-        let when = if when.is_empty() {
-            "No date".to_owned()
-        } else {
-            when.join(", ")
-        };
-        let labels = release.labels.iter().filter_map(|label| label.name.clone());
-        let below: Vec<_> = std::iter::once(release.formats()).chain(labels).collect();
-        let below = printable(&below.join(", "));
-        let muted = cx.theme().muted_foreground;
-        h_flex()
-            .id(("edition", row))
-            .aria_label(printable(&release.details()))
-            .h(px(76.))
-            .px_4()
-            .gap_2()
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_medium()
-                            .truncate()
-                            .child(printable(&when)),
-                    )
-                    .child(div().text_xs().text_color(muted).truncate().child(below))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(muted)
-                            .truncate()
-                            .child(printable(&release.title)),
-                    ),
-            )
-            .children(label.map(|label| div().flex_none().text_xs().child(label)))
+        edition_row(row, release, label, cx)
     }
 
     /// The release of an album on the page with those that have none.
@@ -625,9 +586,59 @@ impl MainWindow {
     }
 }
 
+/// A release in a list.
+pub fn edition_row(
+    row: usize,
+    release: &Release,
+    label: Option<&'static str>,
+    cx: &Context<MainWindow>,
+) -> Stateful<Div> {
+    let when = [
+        release.date.clone().unwrap_or_default(),
+        release.countries.join(" "),
+    ];
+    let when: Vec<_> = when.into_iter().filter(|text| !text.is_empty()).collect();
+    let when = if when.is_empty() {
+        "No date".to_owned()
+    } else {
+        when.join(", ")
+    };
+    let labels = release.labels.iter().filter_map(|label| label.name.clone());
+    let below: Vec<_> = std::iter::once(release.formats()).chain(labels).collect();
+    let below = printable(&below.join(", "));
+    let muted = cx.theme().muted_foreground;
+    h_flex()
+        .id(("edition", row))
+        .aria_label(printable(&release.details()))
+        .h(px(76.))
+        .px_4()
+        .gap_2()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_medium()
+                        .truncate()
+                        .child(printable(&when)),
+                )
+                .child(div().text_xs().text_color(muted).truncate().child(below))
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(muted)
+                        .truncate()
+                        .child(printable(&release.title)),
+                ),
+        )
+        .children(label.map(|label| div().flex_none().text_xs().child(label)))
+}
+
 /// Everything about one release, compared with the files.
-fn render_candidate(
-    matched: &Matched,
+pub fn render_candidate(
+    files: &Files,
     candidate: &Candidate,
     cx: &Context<MainWindow>,
 ) -> impl IntoElement + use<> {
@@ -652,8 +663,8 @@ fn render_candidate(
             .child(Icon::new(icon).text_color(color))
             .child(text)
     });
-    let changes = preview::tag_changes(&matched.files, release);
-    let lines = preview::lines(&matched.files, release, comparison);
+    let changes = preview::tag_changes(files, release);
+    let lines = preview::lines(files, release, comparison);
     let url = release.url();
     v_flex()
         .p_6()
@@ -693,10 +704,13 @@ fn render_candidate(
                 .map(|(index, line)| render_line(index, line, cx)),
         )
         .child(heading("Tags that would change"))
-        .children(changes.iter().map(|change| render_change(change, cx)))
+        .children(changes.iter().map(|change| {
+            let (name, now) = (change.name, change.now.as_deref());
+            render_change(name.into(), name, now, &change.after, cx)
+        }))
 }
 
-fn heading(text: &'static str) -> impl IntoElement {
+pub fn heading(text: &'static str) -> impl IntoElement {
     div().mt_5().mb_1().font_semibold().child(text)
 }
 
@@ -757,24 +771,25 @@ fn render_line(index: usize, line: &Line, cx: &Context<MainWindow>) -> impl Into
         )
 }
 
-fn render_change(change: &TagChange, cx: &Context<MainWindow>) -> impl IntoElement + use<> {
+/// A tag before and after.
+pub fn render_change(
+    id: ElementId,
+    name: &'static str,
+    now: Option<&str>,
+    after: &str,
+    cx: &Context<MainWindow>,
+) -> impl ParentElement + IntoElement + use<> {
     let muted = cx.theme().muted_foreground;
-    let now = change.now.as_deref().map(printable);
+    let now = now.map(printable);
     h_flex()
-        .id(change.name)
+        .id(id)
         .test_support()
-        .aria_label(printable(&change.after))
+        .aria_label(printable(after))
         .min_h(px(32.))
         .gap_3()
         .border_b_1()
         .border_color(cx.theme().border)
-        .child(
-            div()
-                .w(px(130.))
-                .flex_none()
-                .text_color(muted)
-                .child(change.name),
-        )
+        .child(div().w(px(130.)).flex_none().text_color(muted).child(name))
         .child(
             div()
                 .flex_1()
@@ -783,13 +798,7 @@ fn render_change(change: &TagChange, cx: &Context<MainWindow>) -> impl IntoEleme
                 .text_color(muted)
                 .child(now.unwrap_or_else(|| "Empty".to_owned())),
         )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(printable(&change.after)),
-        )
+        .child(div().flex_1().min_w_0().truncate().child(printable(after)))
 }
 
 /// Whether the first release is there because someone pasted a link to it.
@@ -800,7 +809,7 @@ fn is_from_link(matched: &Matched) -> bool {
         && first.map(|first| &first.release.id) != matched.files.release.as_ref()
 }
 
-fn verdict(verdict: Verdict, is_chosen: bool) -> String {
+pub fn verdict(verdict: Verdict, is_chosen: bool) -> String {
     match verdict {
         Verdict::Kept(None) if is_chosen => "Chosen by you".to_owned(),
         Verdict::Kept(None) => "This release is in your files".to_owned(),
