@@ -28,12 +28,15 @@ recension import ~/Downloads/new            # asks before it does anything
 
 They get tags, credits and genres from MusicBrainz, lyrics from lrcmux, and a cover from
 the Cover Art Archive if they have none. High sample rates become 44.1 or 48 kHz. MP3s and
-other lossy songs only get new tags. FLAC files without an audio checksum get one. Your
-files stay where they are, unless you run `recension config trash-originals true`.
+other lossy songs only get new tags. Your files stay where they are, unless you run
+`recension config trash-originals true`.
 
 In the window, drop folders anywhere to get to the same steps, one page after the other.
 
 If something interrupts an import, the next one finishes it first.
+
+Every song is checked for damage first, and FLAC files without an audio checksum get one, so
+that damage can be noticed later.
 
 For the phone, songs become Opus files and covers become AVIF files:
 
