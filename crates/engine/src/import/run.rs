@@ -135,7 +135,7 @@ pub enum Event {
 
 impl Event {
     /// Changes the position of the album.
-    pub(super) fn with_album(self, change: impl Fn(usize) -> usize) -> Self {
+    pub(crate) fn with_album(self, change: impl Fn(usize) -> usize) -> Self {
         match self {
             Self::Preparing { album } => Self::Preparing {
                 album: change(album),

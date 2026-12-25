@@ -1,7 +1,7 @@
 //! Everything Recension does. The CLI and the GUI only call this.
 //!
-//! [`Engine`] is the way in. Only an [`import`] writes to the music library, and
-//! only what its plan says. Everything else changes no other files than the index, the
+//! [`Engine`] is the way in. Only an [`import`] and an [`edit`] write to the music
+//! library, and only what their plans say. Everything else changes no other files than the index, the
 //! settings, the caches and the lossy copy.
 #![forbid(unsafe_code)]
 
@@ -19,6 +19,7 @@ use recension_index::Index;
 
 pub mod config;
 pub mod covers;
+pub mod edit;
 pub mod files;
 pub mod import;
 pub mod lossy;
@@ -56,6 +57,9 @@ pub enum Error {
     /// Nothing can be imported right now.
     #[error(transparent)]
     Import(#[from] import::Error),
+    /// Nothing can be edited right now.
+    #[error(transparent)]
+    Edit(#[from] edit::Error),
     /// The import couldn't be finished.
     #[error(transparent)]
     ImportRun(#[from] import::run::Error),

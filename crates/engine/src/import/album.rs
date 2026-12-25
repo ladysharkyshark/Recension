@@ -332,12 +332,19 @@ impl Album {
     /// The tags that the song at this position will have.
     #[must_use]
     pub fn tags(&self, song: usize) -> Tags {
-        let Song {
-            audio,
-            tags,
-            lyrics,
-            ..
-        } = &self.songs[song];
+        let mut tags = self.release_tags(song);
+        for name in Key::Lyrics.names() {
+            tags.set(*name, [""; 0]);
+        }
+        if let Some(text) = self.songs[song].lyrics.text() {
+            tags.set(Key::Lyrics.names()[0], [text]);
+        }
+        tags
+    }
+
+    /// Like [`tags`](Self::tags), but its lyrics are those it has now.
+    pub(crate) fn release_tags(&self, song: usize) -> Tags {
+        let Song { audio, tags, .. } = &self.songs[song];
         let mut tags = tags.clone();
         let fields = self.fields(song);
         apply(&mut tags, &fields, |name| {
@@ -347,12 +354,6 @@ impl Album {
             if self.is_leftover(song, &fields, name) {
                 tags.set(name.as_str(), [""; 0]);
             }
-        }
-        for name in Key::Lyrics.names() {
-            tags.set(*name, [""; 0]);
-        }
-        if let Some(text) = lyrics.text() {
-            tags.set(Key::Lyrics.names()[0], [text]);
         }
         tags
     }

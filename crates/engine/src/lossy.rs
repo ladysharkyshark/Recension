@@ -253,9 +253,11 @@ fn list(
 ) -> Result<Option<HashMap<PathBuf, Stamp>>, Error> {
     let mut summary = scan::Summary::default();
     let found =
-        scan::list(files, &mut summary, report, cancel).map_err(|error| Error::NoFolder {
-            folder: folder.to_owned(),
-            error,
+        scan::list(files, vec![PathBuf::new()], &mut summary, report, cancel).map_err(|error| {
+            Error::NoFolder {
+                folder: folder.to_owned(),
+                error,
+            }
         })?;
     if let Some((folder, error)) = summary.unreadable_folders.pop() {
         return Err(Error::Unreadable { folder, error });

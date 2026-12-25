@@ -231,6 +231,33 @@ version is renamed over the old one, so there's a complete song at any time. The
 keeps a second name in the hidden folder until the album is done, in case a step fails.
 It doesn't go to the trash, because its sound is still there.
 
+## Editing and fixing
+
+`engine::edit` changes albums that are in the library already, with the same steps as an
+import. Opening an album scans its folder again, so that nobody works with old tags. It
+can look for what the album lacks:
+
+| Lacks | Gets |
+|---|---|
+| lyrics with timestamps | Those from a `.txt` file or lrcmux, in the tags and an `.lrc` file |
+| a cover file | The picture inside of the songs, or one from the Cover Art Archive |
+| MusicBrainz IDs | All tags of the release that someone chose, or that fits best |
+| title, artist, album or track number | The same |
+| clean tags | FLAC files lose damaged comments, and ID3 tags become normal ones |
+
+A release whose tracks don't fit has to be confirmed first. Until then, it isn't used, but
+everything else can go ahead. Any tag can be set, removed or kept by hand, and so can lyrics
+and covers. The plan shows each tag before and after, and each file.
+
+Only songs whose tags change are written. Songs keep their names, even with another title.
+The tags of WAV, WavPack, Monkey's Audio, DSD and Musepack files can't be written, and
+neither can those behind a link, because the link would become a file. Old covers and
+lyrics files go to the trash.
+
+A change can be undone until Recension is closed, unless another program has changed the
+same files since. It remembers the old tags, covers and lyrics in memory, and writes them
+back like any other change.
+
 ## Lossy copy
 
 `core::lossy` decides what to do, without any I/O. A file is current if everything

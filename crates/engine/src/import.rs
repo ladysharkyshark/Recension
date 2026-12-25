@@ -223,7 +223,7 @@ impl Engine {
     }
 
     /// The originals, the prepared files, and the library.
-    fn import_folders(&self) -> [Folder; 3] {
+    pub(crate) fn import_folders(&self) -> [Folder; 3] {
         let home = Some(self.config.data.clone());
         let work = self.config.import.clone();
         [PathBuf::from("/"), work, self.config.library.clone()]
@@ -335,7 +335,7 @@ fn separate(folders: &[PathBuf], library: &Path) -> Result<Vec<PathBuf>, Error> 
     Ok(separate)
 }
 
-fn web(cancel: &AtomicBool) -> Web<'_> {
+pub(crate) fn web(cancel: &AtomicBool) -> Web<'_> {
     Web {
         transport: recension_web::connect(),
         cancel,
@@ -421,6 +421,7 @@ impl Import {
                 disk: &disk,
                 stamps: &stamps,
                 others: &others,
+                wants_covers: true,
             };
             self.albums.push(new.read(&library, album));
         }
@@ -626,31 +627,37 @@ fn free_space(folder: &Path) -> Option<u64> {
 }
 
 /// Where the files of new albums are.
-struct Folders<'a> {
-    root: &'a Path,
-    disk: &'a Disk,
-    stamps: &'a HashMap<PathBuf, Stamp>,
+pub(crate) struct Folders<'a> {
+    pub(crate) root: &'a Path,
+    pub(crate) disk: &'a Disk,
+    pub(crate) stamps: &'a HashMap<PathBuf, Stamp>,
     /// All files that aren't music.
-    others: &'a [PathBuf],
+    pub(crate) others: &'a [PathBuf],
+    /// Whether to read the covers.
+    pub(crate) wants_covers: bool,
 }
 
 impl Folders<'_> {
-    fn stamp(&self, path: &Path) -> Stamp {
+    pub(crate) fn stamp(&self, path: &Path) -> Stamp {
         self.stamps.get(path).copied().unwrap_or(Stamp::UNKNOWN)
     }
 
-    fn content(&self, path: &Path) -> io::Result<Vec<u8>> {
+    pub(crate) fn content(&self, path: &Path) -> io::Result<Vec<u8>> {
         let mut content = Vec::new();
         self.disk.open(path)?.read_to_end(&mut content)?;
         Ok(content)
     }
 
-    fn read(&self, library: &Library, album: &recension_core::library::Album) -> Album {
+    pub(crate) fn read(&self, library: &Library, album: &recension_core::library::Album) -> Album {
         let tracks = &library.tracks()[album.tracks.clone()];
         let mut warnings = Vec::new();
         let songs = tracks.iter().map(|track| self.song(track, &mut warnings));
         let songs = songs.collect();
-        let cover = self.cover(album, tracks, &mut warnings);
+        let cover = if self.wants_covers {
+            self.cover(album, tracks, &mut warnings)
+        } else {
+            None
+        };
         Album {
             folder: if album.folder.as_os_str().is_empty() {
                 // Joining an empty path would add a slash.
@@ -763,7 +770,7 @@ impl Folders<'_> {
     }
 }
 
-fn about(path: &Path, error: impl std::fmt::Display) -> String {
+pub(crate) fn about(path: &Path, error: impl std::fmt::Display) -> String {
     format!("{}: {error}", printable(&path.to_string_lossy()))
 }
 
@@ -800,7 +807,7 @@ fn look_up_all<T: BlockingTransport + 'static, W: Transport>(
 }
 
 /// Asks for what depends on the release.
-struct Online<'a, 'b, T: BlockingTransport, W: Transport> {
+pub(crate) struct Online<'a, 'b, T: BlockingTransport, W: Transport> {
     client: &'a Client<'b, T>,
     web: &'a Web<'b, W>,
     /// The answer to all questions about lyrics, once a server has failed.
@@ -809,7 +816,7 @@ struct Online<'a, 'b, T: BlockingTransport, W: Transport> {
 }
 
 impl<'a, 'b, T: BlockingTransport + 'static, W: Transport> Online<'a, 'b, T, W> {
-    const fn new(client: &'a Client<'b, T>, web: &'a Web<'b, W>) -> Self {
+    pub(crate) const fn new(client: &'a Client<'b, T>, web: &'a Web<'b, W>) -> Self {
         Self {
             client,
             web,
@@ -823,10 +830,10 @@ impl<'a, 'b, T: BlockingTransport + 'static, W: Transport> Online<'a, 'b, T, W> 
         album.unanswered.clear();
         self.credits(album)?;
         self.cover(album)?;
-        self.lyrics(album)
+        self.lyrics(album, |_| true)
     }
 
-    fn credits(&self, album: &mut Album) -> Result<(), MusicBrainzError> {
+    pub(crate) fn credits(&self, album: &mut Album) -> Result<(), MusicBrainzError> {
         let id = album
             .candidate()
             .map(|candidate| candidate.release.id.parse());
@@ -844,7 +851,7 @@ impl<'a, 'b, T: BlockingTransport + 'static, W: Transport> Online<'a, 'b, T, W> 
         Ok(())
     }
 
-    fn cover(&mut self, album: &mut Album) -> Result<(), MusicBrainzError> {
+    pub(crate) fn cover(&mut self, album: &mut Album) -> Result<(), MusicBrainzError> {
         let is_online = |cover: &Cover| {
             matches!(
                 cover.origin,
@@ -892,9 +899,13 @@ impl<'a, 'b, T: BlockingTransport + 'static, W: Transport> Online<'a, 'b, T, W> 
         Ok(())
     }
 
-    fn lyrics(&mut self, album: &mut Album) -> Result<(), MusicBrainzError> {
+    pub(crate) fn lyrics(
+        &mut self,
+        album: &mut Album,
+        is_wanted: impl Fn(usize) -> bool,
+    ) -> Result<(), MusicBrainzError> {
         let mut unanswered = 0;
-        for position in 0..album.songs.len() {
+        for position in (0..album.songs.len()).filter(|&song| is_wanted(song)) {
             let song = &album.songs[position];
             if matches!(&song.lyrics, Lyrics::Own(text) if lyrics::has_timestamps(text)) {
                 continue;
@@ -934,4 +945,4 @@ impl<'a, 'b, T: BlockingTransport + 'static, W: Transport> Online<'a, 'b, T, W> 
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
