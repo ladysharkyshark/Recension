@@ -17,7 +17,6 @@ import hashlib
 import json
 import os
 import random
-import re
 import shutil
 import subprocess
 import sys
@@ -39,11 +38,11 @@ def output(*command):
 
 
 def sound(path):
-    """A checksum of the encoded sound, and an error if it can't be decoded."""
+    """A checksum of the encoded sound, and whether there were errors."""
     decode = ["ffmpeg", "-v", "error", "-i", str(path), "-map", "0:a", "-f", "md5", "-"]
     result = subprocess.run(decode, capture_output=True, text=True)
-    # Its messages have addresses in them that are different each time.
-    return result.stdout.strip(), re.sub(r"0x[0-9a-f]+", "", result.stderr).strip()
+    # It describes the same damage differently each time.
+    return result.stdout.strip(), bool(result.stderr)
 
 
 def tags(path):
