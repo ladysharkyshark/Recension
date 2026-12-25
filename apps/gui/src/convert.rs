@@ -18,6 +18,7 @@ use crate::lines::{Line, Lines};
 use crate::lossy::is_running;
 use crate::main_window::{MainWindow, POLL};
 use crate::sentence;
+use crate::sidebar::Page;
 
 /// What's happening.
 #[derive(Default)]
@@ -170,6 +171,11 @@ impl MainWindow {
 
     fn plan_convert(&mut self, wanted: Option<HashSet<PathBuf>>, cx: &mut Context<Self>) {
         if self.is_busy() {
+            return;
+        }
+        if self.editing.is_open() {
+            self.editing.error = Some("Write or cancel this first".into());
+            self.show(Page::Edit, cx);
             return;
         }
         // An older plan would keep the library locked.

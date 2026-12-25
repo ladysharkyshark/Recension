@@ -367,7 +367,10 @@ fn key(album: &Album) -> AlbumKey {
 }
 
 /// See [`Engine::picks`].
-fn picks(index: &Index, library: &Library) -> Result<HashMap<usize, Pick>, recension_index::Error> {
+pub(crate) fn picks(
+    index: &Index,
+    library: &Library,
+) -> Result<HashMap<usize, Pick>, recension_index::Error> {
     let mut saved = index.picks()?;
     let mut picks = HashMap::new();
     for (position, album) in library.albums().iter().enumerate() {

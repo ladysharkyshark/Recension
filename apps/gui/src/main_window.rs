@@ -32,12 +32,14 @@ use recension_engine::{Engine, Error, RunningScan};
 use crate::artists::Artists;
 use crate::convert::Convert;
 use crate::covers::{CoverStore, Loaded};
+use crate::edit::{Editing, MOST_AT_ONCE};
 use crate::folder::{Chosen, FolderField};
 use crate::import::Importing;
 use crate::info::{self, Selected, Tab};
 use crate::list::List;
 use crate::lossy::Lossy;
 use crate::part::Part;
+use crate::problems::can_fix;
 use crate::release::{Finding, Releases};
 use crate::rows::{Kind, Rows};
 use crate::settings::apply_theme;
@@ -89,6 +91,7 @@ pub struct MainWindow {
     pub lossy: Lossy,
     pub convert: Convert,
     pub importing: Importing,
+    pub editing: Editing,
     pub releases: Releases,
     message: Option<Message>,
     sidebar: Entity<Part>,
@@ -160,6 +163,7 @@ impl MainWindow {
         ];
         let releases = Releases::new(&engine.config().countries, window, cx);
         let importing = Importing::new(&engine.config().name_template, window, cx);
+        let editing = Editing::new(window, cx);
         let mut this = Self {
             engine,
             folders,
@@ -188,6 +192,7 @@ impl MainWindow {
             lossy: Lossy::default(),
             convert: Convert::default(),
             importing,
+            editing,
             releases,
             message: None,
             sidebar: Part::new(|this, _, cx| this.render_sidebar(cx).into_any_element(), cx),
@@ -226,7 +231,7 @@ impl MainWindow {
             Page::Albums => Some(FirstPage::Albums),
             Page::Tracks => Some(FirstPage::Tracks),
             Page::ToFix(_) => Some(FirstPage::ToFix),
-            Page::Release | Page::Import | Page::LossyCopy | Page::Settings => None,
+            Page::Release | Page::Edit | Page::Import | Page::LossyCopy | Page::Settings => None,
         };
         if let Some(page) = to_remember {
             // If this fails, it only starts with another page next time.
@@ -290,7 +295,7 @@ impl MainWindow {
                 self.fill_table(Kind::Album, found.albums, cx);
             }
             Page::Tracks => self.fill_table(Kind::Track, found.tracks, cx),
-            Page::Release | Page::Import | Page::LossyCopy | Page::Settings => {}
+            Page::Release | Page::Edit | Page::Import | Page::LossyCopy | Page::Settings => {}
             Page::ToFix(ProblemKind::Unreadable) => {
                 let files = found.unreadable.into_iter();
                 self.queue = files.map(Selected::Unreadable).collect();
@@ -401,6 +406,7 @@ impl MainWindow {
                 self.counts = ProblemKind::ALL.map(|kind| library.count(kind));
                 self.library = Arc::new(library);
                 self.artists.load(&self.library);
+                self.find_edited_albums();
                 // Leaves whoever was quicker where they are.
                 if self.is_first_load && self.page == Page::default() {
                     self.page = self.first_page();
@@ -534,9 +540,13 @@ impl MainWindow {
         if self.page == Page::Release {
             return bar.child(self.render_look_up(cx));
         }
+        if self.page == Page::Edit {
+            return bar;
+        }
         bar.when(self.page == Page::ToFix(ProblemKind::MusicBrainz), |bar| {
             bar.child(self.render_find(cx))
         })
+        .children(self.render_fix_all(cx))
         .child(
             div().w(px(250.)).flex_shrink(1.).child(
                 Input::new(&self.search)
@@ -647,7 +657,7 @@ impl MainWindow {
             Page::Tracks => (self.table.read(cx).delegate().positions.len(), "track"),
             Page::ToFix(ProblemKind::Unreadable) => (self.queue.len(), "unreadable file"),
             Page::ToFix(_) => (self.queue.len(), "album"),
-            Page::Release | Page::Import | Page::LossyCopy | Page::Settings => {
+            Page::Release | Page::Edit | Page::Import | Page::LossyCopy | Page::Settings => {
                 (self.library.tracks().len(), "track")
             }
         };
@@ -658,6 +668,8 @@ impl MainWindow {
             .justify_between()
             .gap_4()
             .child(left)
+            .child(div().flex_1())
+            .children(self.render_undo(cx))
             .child(
                 div()
                     .id("shown")
@@ -667,6 +679,55 @@ impl MainWindow {
                     .child(shown),
             )
             .into_any_element()
+    }
+
+    /// The button that takes back the last change, for the status bar.
+    fn render_undo(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let titles: Vec<_> = self.editing.last_change()?.collect();
+        let what = match titles[..] {
+            [title] => printable(title),
+            ref titles => count(titles.len(), "album"),
+        };
+        Some(
+            Button::new("undo")
+                .label("Undo")
+                .xsmall()
+                .outline()
+                .tooltip(format!("Take back the changes to {what}"))
+                .disabled(self.is_busy() || self.editing.is_open())
+                .on_click(cx.listener(|this, _, _, cx| this.undo_edit(cx))),
+        )
+    }
+
+    /// The button that fixes the first albums of the queue, for the toolbar.
+    fn render_fix_all(&self, cx: &mut Context<Self>) -> Option<Button> {
+        let Page::ToFix(kind) = self.page else {
+            return None;
+        };
+        // One album has its own button.
+        if self.queue.len() < 2 || !can_fix(kind) {
+            return None;
+        }
+        let label = if self.queue.len() > MOST_AT_ONCE {
+            format!("Fix the first {MOST_AT_ONCE}")
+        } else {
+            "Fix all".to_owned()
+        };
+        Some(
+            Button::new("fix-all")
+                .label(label)
+                .outline()
+                .tooltip("Look for what's missing. Nothing changes before you say so")
+                .disabled(self.is_busy())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let albums = this.queue.iter().take(MOST_AT_ONCE);
+                    let albums = albums.filter_map(|item| match item {
+                        Selected::Album(album) => Some(*album),
+                        _ => None,
+                    });
+                    this.fix_albums(&albums.collect::<Vec<_>>(), &[kind], cx);
+                })),
+        )
     }
 
     fn render_progress(
@@ -690,7 +751,10 @@ impl MainWindow {
     }
 
     fn render_content(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if !matches!(self.page, Page::Import | Page::LossyCopy | Page::Settings) && self.is_empty()
+        if !matches!(
+            self.page,
+            Page::Edit | Page::Import | Page::LossyCopy | Page::Settings
+        ) && self.is_empty()
         {
             let is_busy = self.is_loading || self.scan.is_some();
             return v_flex()
@@ -722,6 +786,7 @@ impl MainWindow {
             self.info_cover(window, cx);
         }
         match self.page {
+            Page::Edit => self.render_edit(window, cx),
             Page::Import => self.render_import(window, cx),
             Page::LossyCopy => self.render_lossy(cx),
             Page::Settings => self.render_settings(cx),
@@ -737,9 +802,12 @@ impl MainWindow {
     /// Whether the page has details about the selected thing next to it.
     fn has_details(&self) -> bool {
         match self.page {
-            Page::Release | Page::Import | Page::LossyCopy | Page::Settings | Page::ToFix(_) => {
-                false
-            }
+            Page::Release
+            | Page::Edit
+            | Page::Import
+            | Page::LossyCopy
+            | Page::Settings
+            | Page::ToFix(_) => false,
             Page::Artists | Page::Albums | Page::Tracks => !self.is_empty(),
         }
     }

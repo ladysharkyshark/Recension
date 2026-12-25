@@ -31,6 +31,7 @@ impl MainWindow {
             || self.convert.is_busy()
             || self.releases.finding.is_some()
             || self.importing.is_busy()
+            || self.editing.is_busy()
     }
 
     pub fn change_setting(&mut self, change: &Change, window: &mut Window, cx: &mut Context<Self>) {
@@ -59,6 +60,7 @@ impl MainWindow {
                 if is_elsewhere {
                     self.importing.reset();
                     self.convert = Convert::default();
+                    self.editing.reset();
                     self.start_scan(cx);
                 }
                 self.update_import_settings();

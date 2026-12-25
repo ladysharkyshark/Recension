@@ -8,6 +8,16 @@ use recension_engine::config::{Change, FirstPage, Theme};
 use recension_engine::core::problem::ProblemKind;
 use recension_engine::matching::Link;
 
+use crate::import::Mode;
+
+/// The problems that [`Command::Fix`] can do something about.
+pub const FIXABLE: [ProblemKind; 4] = [
+    ProblemKind::Lyrics,
+    ProblemKind::Cover,
+    ProblemKind::MusicBrainz,
+    ProblemKind::Tags,
+];
+
 /// The commands that work both in the shell and at the prompt.
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -60,12 +70,8 @@ pub enum Command {
         // The prompt splits it at spaces.
         #[arg(value_name = "FOLDER", required_unless_present = "give_up")]
         folder: Vec<String>,
-        /// Only show what would happen
-        #[arg(long, short = 'n')]
-        dry_run: bool,
-        /// Don't ask. Leaves out albums that aren't clear
-        #[arg(long, short, conflicts_with = "dry_run")]
-        yes: bool,
+        #[command(flatten)]
+        care: Care,
         /// Show all new tags, not only those that replace others
         #[arg(long)]
         tags: bool,
@@ -75,6 +81,52 @@ pub enum Command {
         /// Undo an interrupted import that can't be finished
         #[arg(long, conflicts_with_all = ["folder", "dry_run", "yes", "tags", "remove_tag"])]
         give_up: bool,
+    },
+    /// Fix what's missing or wrong in the library
+    ///
+    /// This looks for lyrics, covers and MusicBrainz releases, and shows every change
+    /// before doing anything. The sound of your music stays the same.
+    #[command(visible_alias = "f")]
+    Fix {
+        /// Any of lyrics, cover, mbid and tags, and IDs of albums like a12. Without a
+        /// problem, it fixes all of them. Without an album, it fixes all that need it
+        #[arg(required = true, value_name = "PROBLEM OR ALBUM")]
+        targets: Vec<Target>,
+        /// Don't change this tag. Can be repeated
+        #[arg(long, value_name = "NAME")]
+        keep: Vec<String>,
+        /// Show all new tags, not only those that replace others
+        #[arg(long)]
+        tags: bool,
+        #[command(flatten)]
+        care: Care,
+    },
+    /// Change the tags, lyrics or cover of albums or tracks
+    ///
+    /// Without any changes, it asks for them. It shows everything before writing it.
+    #[command(visible_alias = "e")]
+    Edit {
+        /// IDs of albums or tracks, like a12 or t345
+        #[arg(required = true, value_name = "ID")]
+        ids: Vec<Id>,
+        /// Set a tag. Repeat it with the same name for several values
+        #[arg(long, value_name = "NAME=VALUE", value_parser = assignment)]
+        set: Vec<(String, String)>,
+        /// Remove a tag. Can be repeated
+        #[arg(long, value_name = "NAME")]
+        remove: Vec<String>,
+        /// Use the lyrics in this file, for a single track
+        // The prompt splits it at spaces.
+        #[arg(long, value_name = "FILE", num_args = 1.., conflicts_with = "remove_lyrics")]
+        lyrics: Vec<String>,
+        /// Remove the lyrics
+        #[arg(long)]
+        remove_lyrics: bool,
+        /// Use this image as the cover
+        #[arg(long, value_name = "FILE", num_args = 1..)]
+        cover: Vec<String>,
+        #[command(flatten)]
+        care: Care,
     },
     /// Make songs in the library 16-bit FLAC files at 44.1 or 48 kHz
     ///
@@ -87,17 +139,13 @@ pub enum Command {
         /// Only convert these albums or tracks, like a12 or t345
         #[arg(value_name = "ID")]
         ids: Vec<Id>,
-        /// Only show what would happen
-        #[arg(long, short = 'n')]
-        dry_run: bool,
-        /// Don't ask
-        #[arg(long, short, conflicts_with = "dry_run")]
-        yes: bool,
+        #[command(flatten)]
+        care: Care,
     },
     /// Find out which MusicBrainz releases albums are
     ///
     /// Without an album, this looks for all that have no release yet. It remembers
-    /// what it finds, but doesn't write it into the files.
+    /// what it finds. To write it into the files, use `fix mbid`.
     #[command(visible_alias = "m")]
     Match {
         /// An ID like a12, or any folder with music. Shows the editions, and compares
@@ -208,6 +256,61 @@ impl From<ConfigChange> for Change {
             ConfigChange::Countries { countries } => Self::Countries(countries),
         }
     }
+}
+
+/// How much to do without asking.
+#[derive(Args, Clone, Copy, Debug)]
+pub struct Care {
+    /// Only show what would happen
+    #[arg(long, short = 'n')]
+    dry_run: bool,
+    /// Don't ask. Leaves out what isn't clear
+    #[arg(long, short, conflicts_with = "dry_run")]
+    yes: bool,
+}
+
+impl Care {
+    pub const fn mode(self) -> Mode {
+        if self.dry_run {
+            Mode::Show
+        } else if self.yes {
+            Mode::Yes
+        } else {
+            Mode::Ask
+        }
+    }
+}
+
+/// Something to fix, or where.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Target {
+    Problem(ProblemKind),
+    Album(usize),
+}
+
+impl FromStr for Target {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        if let Some(kind) = FIXABLE.into_iter().find(|kind| kind.name() == text) {
+            return Ok(Self::Problem(kind));
+        }
+        match text.parse() {
+            Ok(Id::Album(position)) => Ok(Self::Album(position)),
+            _ => {
+                let kinds = FIXABLE.map(ProblemKind::name).join(", ");
+                Err(format!("this can be one of {kinds}, or an album like a12"))
+            }
+        }
+    }
+}
+
+/// Reads something like `GENRE=Shoegaze`.
+fn assignment(text: &str) -> Result<(String, String), &'static str> {
+    let (name, value) = text
+        .split_once('=')
+        .ok_or("a tag looks like GENRE=Shoegaze")?;
+    Ok((name.to_owned(), value.to_owned()))
 }
 
 /// What to list, and how.

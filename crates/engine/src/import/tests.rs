@@ -18,14 +18,14 @@ use super::*;
 use crate::config::{Config, FirstPage, Theme};
 use crate::matching::tests::{FakeWeb, SONGS, SOUVLAKI_JP, SOUVLAKI_US, client, status};
 
-const LYRICS: &str = "[00:00.10]Listen close";
+pub(crate) const LYRICS: &str = "[00:00.10]Listen close";
 
 /// Knows lyrics for every song and covers for every release, or nothing.
 #[derive(Default)]
-struct FakeServers {
-    status: u16,
-    cover: Vec<u8>,
-    requests: RefCell<Vec<String>>,
+pub(crate) struct FakeServers {
+    pub(crate) status: u16,
+    pub(crate) cover: Vec<u8>,
+    pub(crate) requests: RefCell<Vec<String>>,
 }
 
 impl Transport for &FakeServers {
@@ -46,16 +46,16 @@ impl Transport for &FakeServers {
     fn wait(&self, _: Duration) {}
 }
 
-struct Setup {
-    folder: TempDir,
-    config: Config,
-    music_brainz: Arc<FakeWeb>,
-    servers: FakeServers,
+pub(crate) struct Setup {
+    pub(crate) folder: TempDir,
+    pub(crate) config: Config,
+    pub(crate) music_brainz: Arc<FakeWeb>,
+    pub(crate) servers: FakeServers,
 }
 
 impl Setup {
     /// The downloads have one album, without lyrics or a cover.
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let folder = TempDir::new().unwrap();
         let path = |name: &str| folder.path().join(name);
         fs::create_dir(path("music")).unwrap();
@@ -97,13 +97,13 @@ impl Setup {
         setup
     }
 
-    fn write(&self, path: &str, content: impl AsRef<[u8]>) {
+    pub(crate) fn write(&self, path: &str, content: impl AsRef<[u8]>) {
         let path = self.folder.path().join(path);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, content).unwrap();
     }
 
-    fn engine(&self) -> Engine {
+    pub(crate) fn engine(&self) -> Engine {
         Engine::new(self.config.clone()).unwrap()
     }
 
@@ -132,11 +132,17 @@ impl Setup {
         import
     }
 
-    fn files(&self, folder: &str) -> Vec<String> {
+    pub(crate) fn files(&self, folder: &str) -> Vec<String> {
         let root = self.folder.path().join(folder);
         let mut summary = scan::Summary::default();
         let never = AtomicBool::new(false);
-        let found = scan::list(&Disk::new(root), &mut summary, &mut |_| (), &never);
+        let found = scan::list(
+            &Disk::new(root),
+            vec![PathBuf::new()],
+            &mut summary,
+            &mut |_| (),
+            &never,
+        );
         let found = found.map(Option::unwrap).unwrap_or_default().into_iter();
         let mut files: Vec<_> = found
             .map(|(path, _)| path.into_os_string().into_string().unwrap())
@@ -145,7 +151,7 @@ impl Setup {
         files
     }
 
-    fn new_song(&self, path: &str) -> (Audio, Tags) {
+    pub(crate) fn new_song(&self, path: &str) -> (Audio, Tags) {
         let file = File::open(self.folder.path().join("music").join(path)).unwrap();
         let contents = recension_tags::read(file).unwrap();
         (contents.audio, contents.tags)
@@ -157,7 +163,7 @@ fn run(import: &Import) -> run::Summary {
 }
 
 /// One second of noise.
-fn song(title: &str, sample_rate: u32) -> Vec<u8> {
+pub(crate) fn song(title: &str, sample_rate: u32) -> Vec<u8> {
     let mut state = 1_u32;
     let samples: Vec<_> = (0..sample_rate)
         .map(|_| {
@@ -185,7 +191,7 @@ fn song(title: &str, sample_rate: u32) -> Vec<u8> {
     song.comments(comments).sound(&samples).build()
 }
 
-fn picture() -> Vec<u8> {
+pub(crate) fn picture() -> Vec<u8> {
     let mut content = io::Cursor::new(Vec::new());
     let picture = RgbImage::new(2, 2);
     picture.write_to(&mut content, ImageFormat::Png).unwrap();

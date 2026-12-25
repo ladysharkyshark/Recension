@@ -17,6 +17,7 @@ mod artists;
 mod clicks;
 mod convert;
 mod covers;
+mod edit;
 mod folder;
 mod import;
 mod info;

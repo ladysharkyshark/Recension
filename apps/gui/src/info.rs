@@ -120,6 +120,12 @@ impl MainWindow {
             .into_iter()
             .chain([length, format(&self.library, album)])
             .collect();
+        let tracks = self.library.tracks()[album.tracks.clone()].iter();
+        let lacks_lyrics = |track: &&LibraryTrack| {
+            let mut problems = track.problems.iter();
+            problems.any(|problem| problem.kind() == ProblemKind::Lyrics)
+        };
+        let lacks_lyrics = tracks.filter(lacks_lyrics).count();
         let cover = self.info_cover(window, cx);
         let content = match self.tab {
             Tab::Tracks => self.render_tracks(album, cx),
@@ -173,24 +179,29 @@ impl MainWindow {
                     .child(details.join(", ")),
             )
             .child(
-                div()
-                    .id("change-release")
-                    .test_support()
-                    .aria_label("Change the release")
+                h_flex()
                     .mt_3()
-                    .px_3()
-                    .py_1()
-                    .self_start()
-                    .rounded_md()
-                    .border_1()
-                    .border_color(white().opacity(0.4))
-                    .text_sm()
-                    .cursor_pointer()
-                    .hover(|button| button.bg(line()))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.change_release(position, window, cx);
-                    }))
-                    .child("Change the release"),
+                    .gap_2()
+                    .flex_wrap()
+                    .when(lacks_lyrics > 0, |row| {
+                        row.child(
+                            button("find-lyrics", format!("Find {lacks_lyrics} lyrics")).on_click(
+                                cx.listener(move |this, _, _, cx| {
+                                    this.fix_albums(&[position], &[ProblemKind::Lyrics], cx);
+                                }),
+                            ),
+                        )
+                    })
+                    .child(button("edit-tags", "Edit").on_click(
+                        cx.listener(move |this, _, _, cx| this.edit_by_hand(position, None, cx)),
+                    ))
+                    .child(
+                        button("change-release", "Change the release").on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.change_release(position, window, cx);
+                            },
+                        )),
+                    ),
             )
             .child(self.render_tabs(&[Tab::Tracks, Tab::Tags, Tab::Files], self.tab, cx))
             .child(div().flex_1().min_h_0().child(content))
@@ -275,6 +286,9 @@ impl MainWindow {
                 "{}, {}",
                 duration(track.audio.duration),
                 track.audio
+            )))
+            .child(h_flex().mt_3().child(button("edit-tags", "Edit").on_click(
+                cx.listener(move |this, _, _, cx| this.edit_by_hand(album, Some(position), cx)),
             )))
             .child(self.render_tabs(&[Tab::Tags, Tab::Files], tab, cx))
             .child(div().flex_1().min_h_0().child(scrolling(content)))
@@ -399,6 +413,27 @@ impl MainWindow {
             )
             .into_any_element()
     }
+}
+
+/// Like the kit's buttons, but white on any colour.
+fn button(
+    id: &'static str,
+    label: impl Into<SharedString>,
+) -> impl StatefulInteractiveElement + IntoElement {
+    let label = label.into();
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(label.clone())
+        .px_3()
+        .py_1()
+        .rounded_md()
+        .border_1()
+        .border_color(white().opacity(0.4))
+        .text_sm()
+        .cursor_pointer()
+        .hover(|button| button.bg(line()))
+        .child(label)
 }
 
 /// What to fix about a track, in one or two words.

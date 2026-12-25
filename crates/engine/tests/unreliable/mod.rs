@@ -35,6 +35,8 @@ pub struct Steps {
     pub interruption: Cell<Option<(usize, Interruption)>>,
     /// This always fails.
     pub broken: Cell<Option<&'static str>>,
+    /// What another program does right before a file gets a second name.
+    pub before_link: Cell<Option<Box<dyn FnOnce()>>>,
 }
 
 pub struct Unreliable {
@@ -115,6 +117,19 @@ impl Target for Unreliable {
 
     fn rename(&self, from: &Path, to: &Path, replace: bool) -> io::Result<()> {
         self.whole("rename", || self.folder.rename(from, to, replace))
+    }
+
+    fn link(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if let Some(act) = self.steps.before_link.take() {
+            act();
+        }
+        self.whole("link", || self.folder.link(from, to))
+    }
+
+    fn copy_permissions(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.whole("copy_permissions", || {
+            self.folder.copy_permissions(from, to)
+        })
     }
 
     fn restore(&self, file: &Trashed) -> io::Result<()> {

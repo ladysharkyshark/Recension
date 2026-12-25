@@ -182,6 +182,9 @@ fn translate(file: &TaggedFile, main: Option<Tags>) -> Tags {
             let Some(name) = item.key().map_key(TagType::VorbisComments) else {
                 continue;
             };
+            // That's what lofty calls the date in the old kind of ID3.
+            let is_old_date = tag.tag_type() == TagType::Id3v1 && name == "YEAR";
+            let name = if is_old_date { "DATE" } else { name };
             let is_known = known.named(name).next().is_some();
             if let (ItemValue::Text(value) | ItemValue::Locator(value), false) =
                 (item.value(), is_known)
