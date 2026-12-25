@@ -125,6 +125,26 @@ pub fn retag(file: &[u8], tags: &Tags) -> Result<Vec<u8>, Error> {
     Ok(new)
 }
 
+/// Gives a new FLAC file the tags and pictures of the song that it was made from, which can
+/// have any format that [`read`] knows. Returns the finished file.
+///
+/// Tags that are only in the ID3 tags of a FLAC file become proper ones. What describes the
+/// old sound, like the table for seeking, stays behind. So does what [`read`] doesn't
+/// report about files that aren't FLAC, because FLAC has no names for it.
+///
+/// # Errors
+///
+/// If something in the old file is damaged or can't be kept.
+pub fn move_tags(old: &[u8], new: &[u8]) -> Result<Vec<u8>, Error> {
+    let mut tags = read(Cursor::new(old))?.tags;
+    for entry in stray_tags(old)?.entries() {
+        if let Entry::Field { name, value } = entry {
+            tags.push(name.clone(), value.clone());
+        }
+    }
+    retag(&flac::move_metadata(old, new)?, &tags)
+}
+
 /// The tags of a FLAC file that are only in its ID3 tags, where most programs don't look.
 ///
 /// # Errors

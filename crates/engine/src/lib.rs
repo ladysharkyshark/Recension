@@ -1,10 +1,11 @@
 //! Everything Recension does. The CLI and the GUI only call this.
 //!
-//! [`Engine`] is the way in. Only an [`import`] writes to the music library, and
-//! only what its plan says. Everything else changes no other files than the index, the
+//! [`Engine`] is the way in. Only [`import`] and [`mod@convert`] write to the music library,
+//! and only what their plans say. Everything else changes no other files than the index, the
 //! settings, the caches and the lossy copy.
 #![forbid(unsafe_code)]
 
+use std::collections::HashSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -18,6 +19,7 @@ use recension_core::library::{CoverSource, Library};
 use recension_index::Index;
 
 pub mod config;
+pub mod convert;
 pub mod covers;
 pub mod files;
 pub mod import;
@@ -205,6 +207,22 @@ impl Engine {
     pub fn plan_lossy(&self) -> Running<Event, Option<Prepared>> {
         let engine = self.clone();
         Running::start(move |report, cancel| lossy::prepare(engine, report, cancel))
+    }
+
+    /// Scans the library, and finds the songs that aren't 16-bit FLAC files at 44.1 or
+    /// 48 kHz yet. First, this finishes an interrupted import or conversion, if there is
+    /// one. If there are `wanted` files, others don't matter.
+    ///
+    /// The result is `None` if cancelled.
+    #[must_use = "dropping this cancels it"]
+    pub fn plan_convert(
+        &self,
+        wanted: Option<HashSet<PathBuf>>,
+    ) -> Running<Event, Option<convert::Prepared>> {
+        let engine = self.clone();
+        Running::start(move |report, cancel| {
+            convert::prepare(engine, wanted.as_ref(), report, cancel)
+        })
     }
 
     fn open_index(&self) -> Result<Index, Error> {

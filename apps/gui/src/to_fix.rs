@@ -53,6 +53,9 @@ impl MainWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if kind == ProblemKind::Format && self.convert.is_open() {
+            return self.render_convert(cx);
+        }
         let Some(row) = self.queue_row() else {
             let is_searching = self.library.count(kind) > 0;
             let text = if is_searching {
@@ -256,6 +259,10 @@ impl MainWindow {
                     )
                     .child(div().flex_none().text_color(muted).child(problem))
             });
+        let convert = (kind == ProblemKind::Format)
+            .then(|| self.render_convert_buttons(position, cx))
+            .into_iter()
+            .flatten();
         v_flex()
             .child(
                 h_flex()
@@ -274,7 +281,7 @@ impl MainWindow {
                                 ))),
                             )
                             .child(
-                                h_flex().mt_3().child(
+                                h_flex().mt_3().gap_2().children(convert).child(
                                     Button::new("show-in-albums")
                                         .label("Show in Albums")
                                         .outline()

@@ -390,6 +390,67 @@ fn a_damaged_song_only_stops_its_album() {
     setup.assert_clean("");
 }
 
+/// The originals of a conversion are in the library themselves. One of them gets another
+/// name, and there's nothing else to go back to.
+#[test]
+fn a_conversion_survives_an_interruption_at_every_step() {
+    for interruption in [Interruption::Before, Interruption::After] {
+        for steps in 0.. {
+            let what = format!("{interruption:?} step {steps}");
+            let mut setup = Setup::new();
+            setup.write("music/Old/3.wav", old_song("Three"));
+            setup.scan();
+            let old = setup.files("music/Old");
+            let mut album = Album::default();
+            let songs = [("1.flac", "1.flac", "One"), ("3.wav", "3.flac", "Three")];
+            for (number, (from, to, title)) in songs.into_iter().enumerate() {
+                let (source, stamp) = setup.stamp(&format!("music/Old/{from}"));
+                let mut tags = Tags::default();
+                tags.push("TITLE", title);
+                album.songs.push(Song {
+                    source,
+                    stamp,
+                    tags,
+                });
+                album.files.push(NewFile {
+                    path: Path::new("Old").join(to),
+                    content: Content::Song(number, None),
+                });
+                album.replaced.push((Path::new("Old").join(from), stamp));
+            }
+            setup.steps.interruption.set(Some((steps, interruption)));
+            let result = interrupt(|| setup.run(&[album]));
+            setup.steps.interruption.set(None);
+
+            let trash = setup.files("home/Trash/files");
+            let library = setup.files("music/Old");
+            for (name, content) in &old {
+                let is_there = library.get(name) == Some(content)
+                    || trash.values().any(|trashed| trashed == content);
+                assert!(is_there, "{what}: {name:?} is gone");
+            }
+
+            assert_eq!(setup.finish().unwrap(), [], "{what}");
+            let library = setup.files("music/Old");
+            if library == old {
+                assert_eq!(setup.files("home/Trash/files").len(), 0, "{what}");
+            } else {
+                let mut expected = old;
+                expected.remove(Path::new("3.wav"));
+                expected.insert("1.flac".into(), new_song("One"));
+                expected.insert("3.flac".into(), new_song("Three"));
+                assert_eq!(library, expected, "{what}");
+                assert_eq!(setup.files("home/Trash/files").len(), 2, "{what}");
+            }
+            setup.assert_clean(&what);
+            if result.is_some() {
+                assert!(steps > 10, "there are more steps than that");
+                break;
+            }
+        }
+    }
+}
+
 #[test]
 fn notices_when_downloads_change() {
     let mut setup = Setup::new();

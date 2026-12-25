@@ -21,7 +21,7 @@ pub fn problems(out: &mut impl Write, import: &Import) -> io::Result<()> {
     kept_originals(out, &import.kept_originals)
 }
 
-fn kept_originals(
+pub fn kept_originals(
     out: &mut impl Write,
     originals: &[(std::path::PathBuf, String)],
 ) -> io::Result<()> {
@@ -184,12 +184,9 @@ fn changes(
     }
     for file in &planned.plan.files {
         let note = match file.content {
-            Content::Song(song, Some(to)) => format!(
-                " (from {}, converted to {}-bit, {} kHz)",
-                album.songs[song].audio,
-                to.bit_depth,
-                f64::from(to.sample_rate) / 1000.0
-            ),
+            Content::Song(song, Some(to)) => {
+                format!(" (from {}, converted to {to})", album.songs[song].audio)
+            }
             _ => String::new(),
         };
         writeln!(out, "   new    {}{note}", path(&file.path))?;

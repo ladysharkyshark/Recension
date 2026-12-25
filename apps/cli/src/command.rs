@@ -76,6 +76,24 @@ pub enum Command {
         #[arg(long, conflicts_with_all = ["folder", "dry_run", "yes", "tags", "remove_tag"])]
         give_up: bool,
     },
+    /// Make songs in the library 16-bit FLAC files at 44.1 or 48 kHz
+    ///
+    /// This scans the library, shows what would change, and asks before doing it. Lossy
+    /// songs like MP3s always stay the way they are. The old files go to the trash, so the
+    /// space only gets free once you empty it. If it isn't enough for everything, do that
+    /// and convert again.
+    #[command(visible_alias = "v")]
+    Convert {
+        /// Only convert these albums or tracks, like a12 or t345
+        #[arg(value_name = "ID")]
+        ids: Vec<Id>,
+        /// Only show what would happen
+        #[arg(long, short = 'n')]
+        dry_run: bool,
+        /// Don't ask
+        #[arg(long, short, conflicts_with = "dry_run")]
+        yes: bool,
+    },
     /// Find out which MusicBrainz releases albums are
     ///
     /// Without an album, this looks for all that have no release yet. It remembers

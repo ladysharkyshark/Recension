@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use proptest::prelude::*;
 use recension_core::tags::{Entry, Key, Tags};
-use recension_tags::{Error, read, read_cover, retag, stray_tags};
+use recension_tags::{Error, move_tags, read, read_cover, retag, stray_tags};
 use recension_testkit::flac::{Flac, comment_block};
 
 const MP3: &[u8] = include_bytes!("silence/id3.mp3");
@@ -732,4 +732,98 @@ proptest! {
             }
         }
     }
+}
+
+const WAV: &[u8] = include_bytes!("silence/pcm.wav");
+const AIFF: &[u8] = include_bytes!("silence/pcm.aiff");
+
+/// A converted song, which has no tags yet.
+fn converted() -> Vec<u8> {
+    let new = Flac {
+        md5: *b"the new checksum",
+        audio: b"\xff\xf8new sound".into(),
+        ..Flac::default()
+    };
+    new.build()
+}
+
+#[test]
+fn a_converted_song_keeps_everything_but_the_sound() {
+    let old = Flac {
+        sample_rate: 96_000,
+        bit_depth: 24,
+        ..Flac::default()
+    };
+    let old = old
+        .id3("only in ID3")
+        .block(3, vec![1; 18])
+        .comments([&b"ARTIST=Bj\xf6rk"[..], b"comment=one", b"COMMENT=two"])
+        .block(2, b"riffold header".into())
+        .block(2, b"abcdsomething else".into())
+        .image(4, b"the back")
+        .image(3, b"the front")
+        .comments(["ALBUM=in another block"])
+        .build();
+    let new = move_tags(&old, &converted()).unwrap();
+    let tags = tags_of(&new);
+    let mut expected = tags_of(&old);
+    expected.push("TITLE", "only in ID3");
+    assert_eq!(tags, expected);
+    assert!(tags.has_malformed());
+    assert_eq!(all(&tags, "COMMENT"), ["one", "two"]);
+
+    let contents = read(Cursor::new(&new)).unwrap();
+    assert_eq!(contents.audio.md5, Some(*b"the new checksum"));
+    assert_eq!(contents.audio.sample_rate, 44_100);
+    assert!(!contents.audio.has_stray_id3);
+    assert!(new.starts_with(b"fLaC") && new.ends_with(b"\xff\xf8new sound"));
+    assert_eq!(cover_of(&new).unwrap(), b"the front");
+    let contains = |part: &[u8]| new.windows(part.len()).any(|window| window == part);
+    assert!(contains(b"the back") && contains(b"abcdsomething else"));
+    assert!(!contains(b"old header") && !contains(&[1; 18]));
+}
+
+#[test]
+fn songs_from_other_formats_keep_tags_and_pictures() {
+    use lofty::config::WriteOptions;
+    use lofty::picture::{MimeType, Picture, PictureType};
+    use lofty::tag::{Tag, TagExt, TagType};
+
+    for (file, kind) in [
+        (ALAC, TagType::Mp4Ilst),
+        (WAV, TagType::Id3v2),
+        (AIFF, TagType::Id3v2),
+    ] {
+        let new = move_tags(file, &converted()).unwrap();
+        assert_eq!(tags_of(&new), tags_of(file), "{kind:?}");
+        assert_eq!(cover_of(&new), cover_of(file), "{kind:?}");
+
+        let mut tag = Tag::new(kind);
+        for (kind, content) in [
+            (PictureType::CoverFront, &b"\xff\xd8\xfffront"[..]),
+            (PictureType::CoverBack, b"\xff\xd8\xffback"),
+        ] {
+            let picture = Picture::unchecked(content.into())
+                .pic_type(kind)
+                .mime_type(MimeType::Jpeg);
+            tag.push_picture(picture.build());
+        }
+        let mut old = Cursor::new(file.to_vec());
+        tag.save_to(&mut old, WriteOptions::new()).unwrap();
+        let new = move_tags(old.get_ref(), &converted()).unwrap();
+        assert_eq!(cover_of(&new).unwrap(), b"\xff\xd8\xfffront", "{kind:?}");
+        let back = b"\xff\xd8\xffback";
+        assert!(new.windows(back.len()).any(|part| part == back), "{kind:?}");
+    }
+}
+
+#[test]
+fn keeps_a_cue_sheet_unless_it_would_be_wrong() {
+    let mut old = Flac::default().block(5, vec![7; 396]);
+    let new = move_tags(&old.build(), &converted()).unwrap();
+    assert!(new.windows(396).any(|part| part == [7; 396]));
+    // Now its numbers would be wrong.
+    old.sample_rate = 88_200;
+    let result = move_tags(&old.build(), &converted());
+    assert!(matches!(result, Err(Error::Unsupported(_))), "{result:?}");
 }

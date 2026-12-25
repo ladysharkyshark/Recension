@@ -5,6 +5,7 @@
 //!
 //! | Module | Question it answers |
 //! |---|---|
+//! | [`convert`] | Which songs in the library should have another format? |
 //! | [`file`](mod@file) | What kind of file is this, judging by its name? |
 //! | [`tags`] | What do a file's tags say? |
 //! | [`track`] | What do we know about one audio file? |
@@ -19,6 +20,7 @@
 //! [`Library::new`](library::Library::new) is the way in.
 #![forbid(unsafe_code)]
 
+pub mod convert;
 pub mod file;
 pub mod import;
 pub mod library;

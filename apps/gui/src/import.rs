@@ -21,6 +21,7 @@ use recension_engine::import::run::{Event as RunEvent, Summary};
 use recension_engine::import::{Album, Event, Import, Lyrics, Plan, Question, Status};
 use recension_engine::{Running, covers as pictures, scan};
 
+use crate::convert::Convert;
 use crate::covers::{self, Cover};
 use crate::folder::{Chosen, FolderField};
 use crate::lines::Lines;
@@ -276,8 +277,10 @@ impl MainWindow {
                 all.push(folder);
             }
         }
-        // This also lets go of the previous one, because there can be only one.
+        // This also lets go of the previous one, because there can be only one. A plan to
+        // convert songs would be in the way too.
         self.importing.reset();
+        self.convert = Convert::default();
         self.importing.folders.clone_from(&all);
         let running = self.engine.open_import(all);
         self.start_import_work(Work::Reading(running, None), cx);

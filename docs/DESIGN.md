@@ -45,6 +45,8 @@ The app is Recension. The resampler crate is sincope. Both names may change.
 | 96, 192, 384 | 48 | 1/2, 1/4, 1/8 |
 | anything else | unchanged, and reported | |
 
+sincope has no filters for 352.8 and 384 yet, so those are unchanged too.
+
 Bit depth is separate: a 24-bit file at 44.1 or 48kHz becomes 16-bit without resampling.
 
 ## Workspace
@@ -261,10 +263,24 @@ Otherwise it's at most 500 pixels wide or high.
 
 ## Normalizing the existing library
 
-This rewrites files permanently. Run it as a resumable batch with a plan first,
-in chunks, because originals go to the trash and take space until it is emptied.
-CD rips are already 44.1kHz and 16-bit, so they are left alone and stay checkable
-against AccurateRip.
+`core::convert` finds the songs that aren't 16-bit FLAC files at 44.1 or 48 kHz, and
+`engine::convert` replaces them with the steps of an import, from 6 to 11. So each new file
+is compared before the old one goes to the trash, and an interrupted album gets finished
+the next time something changes the library.
+
+- An album is converted completely or not at all. A damaged song stops only its own album.
+- Songs keep their names, apart from the extension, and their tags and pictures. Tags that
+  are only in a FLAC's ID3 tags become normal ones.
+- The table for seeking and leftovers of a WAV file go away. A cue sheet inside of a file
+  that gets another sample rate is an error, because its numbers would be wrong. Playlists
+  and cue sheets next to the songs don't change, even if a song gets another extension.
+- FLAC has no names for a few things in ALAC, WAV and AIFF files, like iTunes' account
+  data. They're only in the old file.
+- Unusual sample rates stay completely, even with 24 bits. Otherwise they'd get dither
+  twice once we can convert them. For now, that includes 352.8 and 384 kHz.
+- The old files take space until someone empties the trash. A plan only has the albums that
+  fit, and says how many have to wait. Converting again continues.
+- CD rips are left alone and stay checkable against AccurateRip.
 
 ## Encoders and wrappers
 

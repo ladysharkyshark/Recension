@@ -1,5 +1,6 @@
 //! Runs commands.
 
+use std::collections::HashSet;
 use std::io::{self, IsTerminal, Write};
 use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
@@ -8,7 +9,7 @@ use anyhow::{Context, bail};
 use recension_engine::config::{Config, Folders};
 use recension_engine::core::library::{Filter, Library};
 use recension_engine::core::problem::ProblemKind;
-use recension_engine::core::text::printable;
+use recension_engine::core::text::{count, printable};
 use recension_engine::lossy::run;
 use recension_engine::matching;
 use recension_engine::scan::{Event, Options, Summary};
@@ -17,7 +18,7 @@ use recension_engine::{Engine, Running};
 use crate::command::{Command, Id};
 use crate::import::{self, Mode};
 use crate::interrupt::Interrupt;
-use crate::output::{human, json};
+use crate::output::{self, human, json};
 
 /// How often to look for Ctrl+C while something runs.
 const PATIENCE: Duration = Duration::from_millis(100);
@@ -142,6 +143,7 @@ impl Session {
                 };
                 import::run(self, folder, mode, tags, &remove_tag, out)?;
             }
+            Command::Convert { ids, dry_run, yes } => self.convert(&ids, dry_run, yes, out)?,
             Command::Config { change } => {
                 if let Some(change) = change {
                     let file = self.folders.config_file();
@@ -270,6 +272,52 @@ impl Session {
         }
         if !summary.failures.is_empty() {
             bail!("the next sync tries again what failed");
+        }
+        Ok(())
+    }
+
+    fn convert(
+        &mut self,
+        ids: &[Id],
+        dry_run: bool,
+        yes: bool,
+        out: &mut impl Write,
+    ) -> anyhow::Result<()> {
+        // The scan can change what the IDs mean, but not the paths.
+        let mut wanted = HashSet::new();
+        for id in ids {
+            let library = self.library()?;
+            let tracks = match *id {
+                Id::Album(position) => library.albums().get(position).map(|a| a.tracks.clone()),
+                Id::Track(position) => Some(position..position + 1),
+            };
+            let tracks = tracks.and_then(|tracks| library.tracks().get(tracks));
+            let tracks = tracks.with_context(|| format!("there is no {id}"))?;
+            wanted.extend(tracks.iter().map(|track| track.track.path.clone()));
+        }
+        let wanted = (!ids.is_empty()).then_some(wanted);
+
+        self.library = None;
+        let Some(prepared) = self.wait(self.engine.plan_convert(wanted), scan_progress)? else {
+            bail!("stopped before changing anything");
+        };
+        output::convert::plan(out, &prepared)?;
+        if dry_run || prepared.albums().is_empty() {
+            return Ok(());
+        }
+        if !yes && !confirm("Convert this?", out)? {
+            bail!("nothing changed");
+        }
+        let summary = self.wait(prepared.run(), |event| {
+            import::run_progress(event, |album| prepared.title(&prepared.albums()[album]))
+        })?;
+        output::convert::summary(out, &prepared, &summary)?;
+        if summary.cancelled {
+            bail!("stopped early, but finished what it says above");
+        }
+        if !summary.failures.is_empty() {
+            let failed = count(summary.failures.len(), "album");
+            bail!("couldn't convert {failed}, and changed nothing for it");
         }
         Ok(())
     }

@@ -120,6 +120,31 @@ pub struct Conversion {
     pub bit_depth: u8,
 }
 
+impl Conversion {
+    /// About how large a file will be that has `size` bytes now. Compressed ones usually
+    /// get smaller than this.
+    #[must_use]
+    pub fn estimate(self, audio: &Audio, size: u64) -> u64 {
+        let rates = (
+            u64::from(self.sample_rate),
+            u64::from(audio.sample_rate.max(1)),
+        );
+        let depths = (
+            u64::from(self.bit_depth),
+            u64::from(audio.bit_depth.unwrap_or(self.bit_depth).max(1)),
+        );
+        size * rates.0 * depths.0 / (rates.1 * depths.1)
+    }
+}
+
+/// Like `16-bit, 44.1 kHz`.
+impl fmt::Display for Conversion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let rate = f64::from(self.sample_rate) / 1000.0;
+        write!(f, "{}-bit, {rate} kHz", self.bit_depth)
+    }
+}
+
 /// Like `FLAC, 16-bit, 44.1 kHz, stereo`.
 impl fmt::Display for Audio {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

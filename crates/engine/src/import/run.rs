@@ -169,7 +169,8 @@ pub enum Error {
     /// An album is only partly in the library.
     #[error(
         "couldn't finish moving an album into the library: {0}\n\
-         Recension will try again before the next import. The original files are unchanged."
+         Recension will try again before it changes the library the next time. Whatever \
+         the album replaces is in the trash."
     )]
     Unfinished(String),
     /// The index can't be used.

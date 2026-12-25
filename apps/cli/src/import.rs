@@ -90,12 +90,8 @@ pub fn run(
     }
 
     let plan = import.plan();
-    let summary = session.wait(import.run(&plan), |event| match event {
-        RunEvent::Preparing { album } => title(&import, *album),
-        RunEvent::Prepared { done, total, .. } => format!("{done} of {total} songs are ready"),
-        RunEvent::MovingIn { album } => {
-            format!("Moving into the library: {}", title(&import, *album))
-        }
+    let summary = session.wait(import.run(&plan), |event| {
+        run_progress(event, |album| title(&import, album))
     })?;
     output::summary(out, &import, &summary)?;
     if summary.cancelled {
@@ -106,6 +102,15 @@ pub fn run(
         bail!("couldn't import {failed}, and changed nothing for it");
     }
     Ok(())
+}
+
+/// What's happening to the library.
+pub fn run_progress(event: &RunEvent, title: impl Fn(usize) -> String) -> String {
+    match event {
+        RunEvent::Preparing { album } => title(*album),
+        RunEvent::Prepared { done, total, .. } => format!("{done} of {total} songs are ready"),
+        RunEvent::MovingIn { album } => format!("Moving into the library: {}", title(*album)),
+    }
 }
 
 fn title(import: &Import, album: usize) -> String {

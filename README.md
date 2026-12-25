@@ -8,7 +8,8 @@ A music library manager in Rust, with a GUI and a CLI over one shared engine. Ea
 
 It can scan a library, show what's missing, find releases on MusicBrainz, import new
 albums, and make a small copy for a phone.
-It doesn't change any music that's in the library already, unless you replace an album.
+It doesn't change any music that's in the library already, unless you replace an album or
+convert songs.
 
 ```sh
 cargo install --path apps/cli
@@ -38,6 +39,17 @@ If something interrupts an import, the next one finishes it first.
 
 Every song is checked for damage first, and FLAC files without an audio checksum get one, so
 that damage can be noticed later.
+
+Songs that are in the library already can get the same format as new ones:
+
+```sh
+recension convert --dry-run  # shows what would change
+recension convert a12        # one album, or everything without an ID
+```
+
+They keep their tags, pictures and names, apart from the extension. The old files go to the
+trash, so the space only gets free once you empty it. If there isn't enough for everything,
+convert again afterwards. In the window, this is on the "Format" page.
 
 For the phone, songs become Opus files and covers become AVIF files:
 
