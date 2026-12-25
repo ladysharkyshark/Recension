@@ -94,10 +94,7 @@ impl MainWindow {
         };
         let ready = |it: &&Planned| it.status == Status::Ready;
         let songs = plan.albums.iter().filter(ready);
-        let progress = Progress {
-            total: songs.map(|it| it.content.songs.len()).sum(),
-            ..Progress::default()
-        };
+        let progress = Progress::new(songs.map(|it| it.content.songs.len()).sum());
         let running = import.run(plan);
         self.importing.step = Step::Run;
         self.start_import_work(Work::Importing(running, progress), cx);

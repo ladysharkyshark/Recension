@@ -1,4 +1,4 @@
-//! A box for the path of a folder, and a button to look for one.
+//! A box for the path of a folder or a file, and a button to look for one.
 
 use std::path::PathBuf;
 
@@ -15,6 +15,8 @@ use gpui_kit::{
 pub struct FolderField {
     /// For the IDs of its parts.
     name: &'static str,
+    /// Whether it's for a file instead.
+    is_file: bool,
     input: Entity<InputState>,
     pub is_disabled: bool,
     /// What's wrong, for below the box.
@@ -22,7 +24,7 @@ pub struct FolderField {
     _subscription: Subscription,
 }
 
-/// How the user chose a folder.
+/// How the user chose it.
 pub enum Chosen {
     /// With the enter key.
     Typed(PathBuf),
@@ -47,10 +49,19 @@ impl FolderField {
         });
         Self {
             name,
+            is_file: false,
             input,
             is_disabled: false,
             error: None,
             _subscription: subscription,
+        }
+    }
+
+    /// The same for a file.
+    pub fn for_file(name: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            is_file: true,
+            ..Self::new(name, String::new(), window, cx)
         }
     }
 
@@ -61,8 +72,8 @@ impl FolderField {
 
     fn choose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
+            files: self.is_file,
+            directories: !self.is_file,
             multiple: false,
             prompt: None,
         });

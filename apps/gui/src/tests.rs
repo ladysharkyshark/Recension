@@ -76,15 +76,18 @@ fn setup() -> Setup {
 }
 
 fn song(artist: &str, album: &str, title: &str) -> Vec<u8> {
-    let tags = [
+    Flac::default().comments(tags(artist, album, title)).build()
+}
+
+fn tags(artist: &str, album: &str, title: &str) -> [String; 6] {
+    [
         format!("ARTIST={artist}"),
         format!("ALBUM={album}"),
         format!("TITLE={title}"),
         "TRACKNUMBER=1".to_owned(),
         "MUSICBRAINZ_TRACKID=recording".to_owned(),
         format!("MUSICBRAINZ_ALBUMID={album}"),
-    ];
-    Flac::default().comments(tags).build()
+    ]
 }
 
 fn write(path: &Path, content: &[u8]) {
@@ -101,10 +104,15 @@ struct Tester<'a> {
 
 impl<'a> Tester<'a> {
     fn open(setup: &Setup, cx: &'a mut TestAppContext) -> Self {
+        Self::open_with_height(setup, 800., cx)
+    }
+
+    /// With enough height, a long page needs no scrolling.
+    fn open_with_height(setup: &Setup, height: f32, cx: &'a mut TestAppContext) -> Self {
         cx.update(crate::init);
         let mut view = None;
         let window = cx.open_window(
-            size(px(1280.), px(800.)),
+            size(px(1280.), px(height)),
             |window: &mut Window, cx: &mut Context<Root>| {
                 let main = cx.new(|cx| {
                     MainWindow::new(setup.engine.clone(), setup.folders.clone(), window, cx)
@@ -1057,4 +1065,188 @@ fn asks_for_the_music_folder(cx: &mut TestAppContext) {
     };
     tester.wait_for_scan();
     assert_eq!(tester.shelf(), ["Homogenic", "Dummy"]);
+}
+
+/// The same albums, but with sound, because changing a song checks that.
+fn scanned_with_sound() -> Setup {
+    let setup = setup();
+    let music = setup.folder.path().join("music");
+    for (file, artist, title) in [
+        ("Homogenic/1.flac", "Björk", "Hunter"),
+        ("Homogenic/2.flac", "Björk", "Jóga"),
+        ("Dummy/1.flac", "Portishead", "Roads"),
+    ] {
+        let album = file.split('/').next().unwrap();
+        let samples = [100, -100].repeat(44_100);
+        let song = Flac::default().comments(tags(artist, album, title));
+        write(&music.join(file), &song.sound(&samples).build());
+    }
+    setup.engine.scan(Options::default()).finish().unwrap();
+    setup
+}
+
+/// The value of a tag of the song in this file.
+fn tag_of(setup: &Setup, file: &str, name: &str) -> Option<String> {
+    setup.engine.scan(Options::default()).finish().unwrap();
+    let library = setup.engine.library().unwrap();
+    let mut tracks = library.tracks().iter();
+    let track = tracks.find(|track| track.track.path == Path::new(file));
+    let tags = &track.unwrap().track.tags;
+    tags.named(name).next().map(str::to_owned)
+}
+
+#[gpui_kit::test]
+fn writes_a_release_and_undoes_it(cx: &mut TestAppContext) {
+    let setup = setup();
+    let mut tester = open_unmatched(&setup, cx);
+    let file = setup.folder.path().join("music/Homogenic/1.flac");
+    let before = fs::read(&file).unwrap();
+    tester.click("fix-album");
+    tester.wait_for_scan();
+    assert_eq!(
+        tester.label("edit-verdict"),
+        "Check this: 2 editions fit equally well"
+    );
+    assert!(
+        tester
+            .label("edit-status")
+            .starts_with("New tags for 2 songs.")
+    );
+
+    // The other edition.
+    tester.click("show-releases");
+    tester.with(|window, cx| window.click(("edition", 1_usize), cx));
+    tester.wait_for_scan();
+    assert_eq!(tester.label("edit-verdict"), "Chosen by you");
+    assert!(tester.label("edit-release").starts_with("1997-09-22, JP"));
+    assert_eq!(fs::read(&file).unwrap(), before);
+
+    tester.click("write-edit");
+    tester.wait_for_scan();
+    assert_eq!(tester.label("message"), "Changed Homogenic");
+    assert!(!tester.has("edit-page"));
+    let id = || tag_of(&setup, "Homogenic/1.flac", "MUSICBRAINZ_ALBUMID");
+    assert_eq!(id().as_deref(), Some(SECOND));
+
+    tester.click("undo");
+    tester.wait_for_scan();
+    assert_eq!(tester.label("message"), "Undid the changes to Homogenic");
+    assert!(!tester.has("undo"));
+    assert_eq!(id(), None);
+}
+
+#[gpui_kit::test]
+fn goes_from_the_release_to_its_tags(cx: &mut TestAppContext) {
+    let setup = setup();
+    let mut tester = open_unmatched(&setup, cx);
+    tester.click("change-release");
+    tester.wait_for_scan();
+    tester.with(|window, cx| window.click(("edition", 1_usize), cx));
+    tester.click("write-release");
+    tester.wait_for_scan();
+    assert_eq!(tester.label("edit-verdict"), "Chosen by you");
+    assert!(tester.label("edit-release").starts_with("1997-09-22, JP"));
+
+    // Looking at something else doesn't lose it.
+    tester.go_to("Albums");
+    assert!(!tester.has("edit-page"));
+    tester.click("edit");
+    assert!(tester.has("edit-page"));
+    tester.click("cancel-edit");
+    assert!(!tester.has("edit-page"));
+    assert!(!tester.has("edit"));
+    let id = tag_of(&setup, "Homogenic/1.flac", "MUSICBRAINZ_ALBUMID");
+    assert_eq!(id, None);
+}
+
+#[gpui_kit::test]
+fn edits_by_hand(cx: &mut TestAppContext) {
+    let setup = scanned_with_sound();
+    let mut tester = Tester::open_with_height(&setup, 1600., cx);
+    tester.go_to("Lyrics");
+    tester.click("edit-album");
+    tester.wait_for_scan();
+    assert_eq!(tester.label("edit-status"), "Nothing changes");
+
+    tester.click("edit-ALBUM");
+    tester.with(|window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("Dummy (Deluxe)", cx);
+    });
+    tester.click("finish-typing");
+    assert_eq!(tester.label("value-ALBUM"), "Dummy (Deluxe)");
+    assert_eq!(tester.label("tag-ALBUM-all"), "Dummy (Deluxe)");
+
+    // A name that no file can store.
+    tester.click("new-tag");
+    tester.with(|window, cx| window.input("Trip-Hop\nDowntempo", cx));
+    tester.click("tag-name");
+    tester.with(|window, cx| window.input("a=b", cx));
+    tester.click("finish-typing");
+    assert!(tester.label("edit-error").starts_with("A tag can't have"));
+    tester.with(|window, cx| {
+        window.press("ctrl-a", cx);
+        window.input("mood", cx);
+    });
+    tester.click("finish-typing");
+    assert_eq!(tester.label("value-MOOD"), "Trip-Hop; Downtempo");
+
+    tester.click("remove-ARTIST");
+    assert_eq!(tester.label("tag-ARTIST-all"), "Removed");
+    tester.click("keep-ARTIST-all");
+    assert_eq!(tester.label("value-ARTIST"), "Portishead");
+
+    tester.click("edit-lyrics-0");
+    tester.with(|window, cx| window.input("[00:01.00]Oh, can't anybody see", cx));
+    tester.click("finish-typing");
+    assert_eq!(tester.label("song-lyrics-0"), "New, with timestamps");
+
+    let picture = setup.folder.path().join("picture.png");
+    RgbImage::from_pixel(4, 4, Rgb([200, 0, 0]))
+        .save(&picture)
+        .unwrap();
+    tester.click("cover-file");
+    let path = picture.to_string_lossy().into_owned();
+    tester.with(|window, cx| {
+        window.input(&path, cx);
+        window.press("enter", cx);
+    });
+    assert_eq!(tester.label("edit-cover"), "New cover from picture.png");
+    let status = "New tags for 1 song, 2 new files. The sound stays the same.";
+    assert_eq!(tester.label("edit-status"), status);
+    let folder = setup.folder.path().join("music/Dummy");
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+
+    tester.click("write-edit");
+    tester.wait_for_scan();
+    assert_eq!(tester.label("message"), "Changed Dummy");
+    // It has what it needs now.
+    assert!(tester.has("nothing-to-fix"));
+    let lyrics = fs::read_to_string(folder.join("1.lrc")).unwrap();
+    assert_eq!(lyrics, "[00:01.00]Oh, can't anybody see");
+    assert_eq!(
+        fs::read(folder.join("cover.png")).unwrap(),
+        fs::read(&picture).unwrap()
+    );
+    let tag = |name| tag_of(&setup, "Dummy/1.flac", name);
+    assert_eq!(tag("ALBUM").as_deref(), Some("Dummy (Deluxe)"));
+    assert_eq!(tag("MOOD").as_deref(), Some("Trip-Hop"));
+}
+
+#[gpui_kit::test]
+fn edits_one_song(cx: &mut TestAppContext) {
+    let setup = scanned_with_sound();
+    let mut tester = Tester::open(&setup, cx);
+    tester.go_to("Tracks");
+    tester.select_row(1);
+    tester.click("edit-tags");
+    tester.wait_for_scan();
+    assert_eq!(tester.label("value-TITLE"), "Jóga");
+    tester.click("remove-ARTIST");
+    assert_eq!(tester.label("tag-ARTIST-1"), "Removed");
+    tester.click("write-edit");
+    tester.wait_for_scan();
+    assert_eq!(tag_of(&setup, "Homogenic/2.flac", "ARTIST"), None);
+    let other = tag_of(&setup, "Homogenic/1.flac", "ARTIST");
+    assert_eq!(other.as_deref(), Some("Björk"));
 }

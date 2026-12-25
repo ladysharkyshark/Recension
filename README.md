@@ -51,6 +51,10 @@ recension edit t345 --set "GENRE=Shoegaze" --lyrics ~/song.lrc
 The sound stays the same, and old covers and lyrics files go to the trash. At the prompt, `u`
 undoes the last change, until you quit.
 
+In the window, the pages below "To fix" look for what an album lacks, or what the first 50
+lack. "Edit" on any album or song changes everything by hand. Both show each change before
+writing it, and "Undo" at the bottom takes the last one back.
+
 For the phone, songs become Opus files and covers become AVIF files:
 
 ```sh
@@ -76,7 +80,7 @@ recension release a12 https://musicbrainz.org/release/…
 ```
 
 In the window, "MusicBrainz IDs" lists the albums without one. "Change the release" on an
-album compares its editions, and shows which tags would change.
+album compares its editions, and writes the tags of the one you choose.
 
 It remembers the releases, and `recension fix mbid` writes their tags. For this it sends
 titles, artists, barcodes, track lengths and release IDs to MusicBrainz.

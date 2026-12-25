@@ -17,6 +17,7 @@ use gpui_kit::{
 };
 use recension_engine::Running;
 use recension_engine::config::Change;
+use recension_engine::core::problem::ProblemKind;
 use recension_engine::core::text::{count, duration, printable};
 use recension_engine::matching::releases::Files;
 use recension_engine::matching::releases::pick::{Candidate, IdDoubt, Verdict};
@@ -237,12 +238,16 @@ impl MainWindow {
         }
     }
 
-    fn use_release(&mut self, cx: &mut Context<Self>) {
+    /// Remembers the release, and maybe goes on with writing its tags.
+    fn use_release(&mut self, writes_tags: bool, cx: &mut Context<Self>) {
         let release = self.releases.found().map(|(_, it)| it.release.clone());
         if let (Some(album), Some(release)) = (self.releases.album, release)
             && self.keep_release(album, release, cx)
         {
             self.show(self.releases.back, cx);
+            if writes_tags {
+                self.fix_albums(&[album], &[ProblemKind::MusicBrainz], cx);
+            }
         }
     }
 
@@ -427,11 +432,18 @@ impl MainWindow {
             .border_t_1()
             .border_color(cx.theme().border)
             .child(
-                Button::new("use-release")
-                    .label("Use this release")
+                Button::new("write-release")
+                    .label("Use its tags")
                     .primary()
+                    .disabled(found.is_none() || self.is_busy())
+                    .on_click(cx.listener(|this, _, _, cx| this.use_release(true, cx))),
+            )
+            .child(
+                Button::new("use-release")
+                    .label("Only remember it")
+                    .outline()
                     .disabled(found.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.use_release(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.use_release(false, cx))),
             )
             .child(
                 Button::new("leave-release")
@@ -452,7 +464,7 @@ impl MainWindow {
                 div()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Remembered for later. Your files don't change yet."),
+                    .child("You'll see every change before anything is written."),
             );
         page.child(status)
             .child(content.unwrap_or_else(|| div().flex_1()))

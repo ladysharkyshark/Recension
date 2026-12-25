@@ -1,7 +1,7 @@
 //! Goes through everything with a problem, one by one.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, StyledExt, h_flex, v_flex};
@@ -14,6 +14,7 @@ use recension_engine::core::text::{count, printable};
 use crate::covers;
 use crate::info::{Selected, path};
 use crate::main_window::MainWindow;
+use crate::problems::can_fix;
 use crate::rows::names;
 use crate::sentence;
 use crate::sidebar::{Page, thousands};
@@ -197,6 +198,24 @@ impl MainWindow {
             .children(label)
     }
 
+    /// The button that looks for whatever an album lacks.
+    fn fix_button(&self, kind: ProblemKind, album: usize, cx: &mut Context<Self>) -> Button {
+        let label = match kind {
+            ProblemKind::Lyrics => "Find lyrics",
+            ProblemKind::Cover => "Find a cover",
+            ProblemKind::MusicBrainz => "Get the release's tags",
+            _ => "Fix the tags",
+        };
+        Button::new("fix-album")
+            .label(label)
+            .primary()
+            .disabled(self.is_busy())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.selected = Some(Selected::Album(album));
+                this.fix_albums(&[album], &[kind], cx);
+            }))
+    }
+
     fn render_album_to_fix(
         &self,
         kind: ProblemKind,
@@ -274,15 +293,30 @@ impl MainWindow {
                                 ))),
                             )
                             .child(
-                                h_flex().mt_3().child(
-                                    Button::new("show-in-albums")
-                                        .label("Show in Albums")
-                                        .outline()
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.selected = Some(Selected::Album(position));
-                                            this.show(Page::Albums, cx);
-                                        })),
-                                ),
+                                h_flex()
+                                    .mt_3()
+                                    .gap_2()
+                                    .flex_wrap()
+                                    .when(can_fix(kind), |row| {
+                                        row.child(self.fix_button(kind, position, cx)).child(
+                                            Button::new("edit-album")
+                                                .label("Edit by hand")
+                                                .outline()
+                                                .disabled(self.is_busy())
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.edit_by_hand(position, None, cx);
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new("show-in-albums")
+                                            .label("Show in Albums")
+                                            .outline()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.selected = Some(Selected::Album(position));
+                                                this.show(Page::Albums, cx);
+                                            })),
+                                    ),
                             ),
                     ),
             )
