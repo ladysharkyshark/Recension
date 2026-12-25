@@ -211,7 +211,8 @@ impl Engine {
         Ok(run::give_up(&mut self.open_index()?, &work, &library)?)
     }
 
-    fn lock_import(&self) -> Result<Arc<File>, Error> {
+    /// Whoever wants to change the library needs this first.
+    pub(crate) fn lock_import(&self) -> Result<Arc<File>, Error> {
         let folder = &self.config.import;
         let lock = fs::create_dir_all(folder).and_then(|()| lock(folder));
         let lock = lock.map_err(|error| Error::WorkFolder {
@@ -229,8 +230,40 @@ impl Engine {
             .map(|folder| Folder::new(folder, home.clone()))
     }
 
+    /// Puts these albums into the library, or exchanges files that are already there.
+    /// This may only happen after [`scan_and_finish`](Self::scan_and_finish), with the
+    /// same lock.
+    pub(crate) fn change_library(
+        &self,
+        albums: &[run::Album],
+        prepare: &impl run::Prepare,
+        report: impl FnMut(run::Event),
+        cancel: &AtomicBool,
+    ) -> Result<run::Summary, crate::Error> {
+        let library = &self.config.library;
+        // While it's open, the disk can't be unmounted by accident.
+        let opened = File::open(library).map_err(run::Error::NoLibrary)?;
+        let expected = opened.metadata().map_err(run::Error::NoLibrary)?;
+        let check = || {
+            let now = library.metadata()?;
+            if (now.dev(), now.ino()) == (expected.dev(), expected.ino()) {
+                return Ok(());
+            }
+            Err(io::Error::other("there's something else in its place"))
+        };
+        let [sources, work, library] = self.import_folders();
+        let run = run::Run {
+            sources: &sources,
+            work: &work,
+            library: &library,
+            prepare,
+            threads: thread::available_parallelism().map_or(1, Into::into),
+        };
+        Ok(run.run(albums, &mut self.open_index()?, check, report, cancel)?)
+    }
+
     /// The scan comes first, because it notices if the library isn't mounted.
-    fn scan_and_finish(
+    pub(crate) fn scan_and_finish(
         &self,
         index: &mut Index,
         report: impl FnMut(scan::Event),
@@ -544,35 +577,15 @@ impl Import {
         let engine = self.engine.clone();
         let lock = Arc::clone(&self.lock);
         Running::start(move |report, cancel| {
-            let library = &engine.config.library;
-            // While it's open, the disk can't be unmounted by accident.
-            let opened = File::open(library).map_err(run::Error::NoLibrary)?;
-            let expected = opened.metadata().map_err(run::Error::NoLibrary)?;
-            let check = || {
-                let now = library.metadata()?;
-                if (now.dev(), now.ino()) == (expected.dev(), expected.ino()) {
-                    return Ok(());
-                }
-                Err(io::Error::other("there's something else in its place"))
-            };
-            let [sources, work, library] = engine.import_folders();
-            let run = run::Run {
-                sources: &sources,
-                work: &work,
-                library: &library,
-                prepare: &run::Codecs,
-                threads: thread::available_parallelism().map_or(1, Into::into),
-            };
             let report = |event: run::Event| report(event.with_album(|album| positions[album]));
-            let mut index = engine.open_index()?;
-            let mut summary = run.run(&albums, &mut index, check, report, cancel)?;
+            let mut summary = engine.change_library(&albums, &run::Codecs, report, cancel)?;
             for album in &mut summary.imported {
                 *album = positions[*album];
             }
             for (album, _) in &mut summary.failures {
                 *album = positions[*album];
             }
-            drop((lock, opened));
+            drop(lock);
             Ok(summary)
         })
     }
