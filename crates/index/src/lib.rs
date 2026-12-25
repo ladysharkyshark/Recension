@@ -113,17 +113,20 @@ pub enum Role {
     New,
     /// It's in the library and has to make space.
     Old,
+    /// It's in the library, and a new one with the same sound takes its place.
+    Retagged,
     /// The new files were made from it, so it isn't needed anymore.
     Original,
 }
 
 impl Role {
-    const ALL: [Self; 3] = [Self::New, Self::Old, Self::Original];
+    const ALL: [Self; 4] = [Self::New, Self::Old, Self::Retagged, Self::Original];
 
     const fn name(self) -> &'static str {
         match self {
             Self::New => "new",
             Self::Old => "old",
+            Self::Retagged => "retagged",
             Self::Original => "original",
         }
     }

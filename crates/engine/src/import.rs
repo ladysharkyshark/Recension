@@ -532,7 +532,9 @@ impl Import {
                 songs: songs.collect(),
                 cover: album.cover.as_ref().map(|cover| Arc::clone(&cover.content)),
                 files: planned.plan.files.clone(),
+                written: Vec::new(),
                 replaced: replaced.collect(),
+                retagged: Vec::new(),
                 originals: if trash_originals {
                     album.originals()
                 } else {

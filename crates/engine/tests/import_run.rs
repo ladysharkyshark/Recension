@@ -510,3 +510,165 @@ fn can_give_up_on_an_interrupted_album() {
     assert_eq!(setup.files("work"), Files::new());
     assert!(setup.index.arriving().unwrap().is_empty());
 }
+
+/// New tags for the old album, with a new lyrics file and another cover.
+fn retagging(setup: &Setup) -> Album {
+    let stamp = |name: &str| {
+        let (path, stamp) = setup.stamp(&format!("music/Old/{name}"));
+        (path, Path::new("Old").join(name), stamp)
+    };
+    let mut album = Album {
+        title: "Old".into(),
+        ..Album::default()
+    };
+    for (index, name) in ["1.flac", "2.flac"].into_iter().enumerate() {
+        let (source, path, stamp) = stamp(name);
+        let mut tags = Tags::default();
+        tags.push("TITLE", name);
+        album.songs.push(Song {
+            source,
+            stamp,
+            tags,
+        });
+        let content = Content::Song(index, None);
+        album.retagged.push((path.clone(), stamp));
+        album.files.push(NewFile { path, content });
+    }
+    let written = |name: &str| (Path::new("Old").join(name), Arc::new(b"new".to_vec()));
+    album.written = ["1.lrc", "2.lrc"].map(written).into();
+    let (_, path, stamp) = stamp("2.lrc");
+    album.replaced = vec![(path, stamp)];
+    album
+}
+
+fn retagged() -> Files {
+    files(&[
+        ("1.flac", &new_song("1.flac")),
+        ("1.lrc", b"new"),
+        ("2.flac", &new_song("2.flac")),
+        ("2.lrc", b"new"),
+        ("notes.txt", b"from someone else"),
+    ])
+}
+
+#[test]
+fn new_tags_need_no_trash_for_songs() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut setup = Setup::new();
+    let mode = fs::Permissions::from_mode(0o640);
+    fs::set_permissions(setup.path("music/Old/1.flac"), mode.clone()).unwrap();
+    let summary = setup.run(&[retagging(&setup)]).unwrap();
+    assert_eq!(summary.imported, [0]);
+    assert_eq!(setup.files("music/Old"), retagged());
+    let trash: Vec<_> = setup.files("home/Trash/files").into_values().collect();
+    assert_eq!(trash, [b"[00:01.00]old"]);
+    let song = setup.path("music/Old/1.flac").metadata().unwrap();
+    assert_eq!(song.permissions().mode() & 0o777, mode.mode());
+    setup.scan();
+    setup.assert_clean("");
+}
+
+#[test]
+fn new_tags_survive_an_interruption_at_every_step() {
+    for interruption in [Interruption::Before, Interruption::After] {
+        for steps in 0.. {
+            let what = format!("{interruption:?} step {steps}");
+            let mut setup = Setup::new();
+            let old = setup.files("music/Old");
+            let album = retagging(&setup);
+            setup.steps.interruption.set(Some((steps, interruption)));
+            let result = interrupt(|| setup.run(&[album]));
+            setup.steps.interruption.set(None);
+
+            // Each song is there all the time, and complete.
+            let library = setup.files("music/Old");
+            for name in ["1.flac", "2.flac"].map(Path::new) {
+                let song = &library[name];
+                assert!([&old[name], &retagged()[name]].contains(&song), "{what}");
+            }
+            setup
+                .steps
+                .interruption
+                .set(Some((steps % 5, interruption)));
+            let _ = interrupt(|| setup.finish());
+            setup.steps.interruption.set(None);
+            assert_eq!(setup.finish().unwrap(), [], "{what}");
+            let library = setup.files("music/Old");
+            assert!(library == old || library == retagged(), "{what}");
+            setup.assert_clean(&what);
+            if result.is_some() {
+                assert_eq!(library, retagged());
+                assert!(steps > 15, "only {steps} steps");
+                break;
+            }
+        }
+    }
+}
+
+#[test]
+fn undoes_new_tags_if_a_step_fails() {
+    for steps in 0.. {
+        let what = format!("step {steps}");
+        let mut setup = Setup::new();
+        let old = setup.files("music");
+        let album = retagging(&setup);
+        let interruption = Some((steps, Interruption::Error));
+        setup.steps.interruption.set(interruption);
+        let result = setup.run(&[album]);
+        let was_long_enough = setup.steps.interruption.take().is_none();
+        if !result.is_ok_and(|summary| !summary.imported.is_empty()) {
+            assert_eq!(setup.files("music"), old, "{what}");
+            assert_eq!(setup.files("home/Trash/files").len(), 0, "{what}");
+        }
+        assert_eq!(setup.finish().unwrap(), [], "{what}");
+        setup.assert_clean(&what);
+        if !was_long_enough {
+            assert!(steps > 15, "only {steps} steps");
+            break;
+        }
+    }
+}
+
+#[test]
+fn never_loses_what_others_change_in_a_song() {
+    // Another program is quicker: before we look, or while we copy.
+    for is_late in [false, true] {
+        let mut setup = Setup::new();
+        let album = retagging(&setup);
+        let path = setup.path("music/Old/2.flac");
+        let mut old = setup.files("music/Old");
+        old.insert("2.flac".into(), old_song("Edited by someone"));
+        let edit = move || {
+            fs::write(&path, old_song("Edited by someone")).unwrap();
+        };
+        if is_late {
+            setup.steps.before_link.set(Some(Box::new(edit)));
+        } else {
+            edit();
+        }
+        let summary = setup.run(&[album]).unwrap();
+        assert_eq!(summary.failures.len(), 1, "{is_late}");
+        assert!(summary.failures[0].1.contains("just been changed"));
+        assert_eq!(setup.files("music/Old"), old, "{is_late}");
+    }
+}
+
+#[test]
+fn giving_up_keeps_every_song() {
+    for steps in 0..60 {
+        let mut setup = Setup::new();
+        let old = setup.files("music/Old");
+        let album = retagging(&setup);
+        let interruption = Some((steps, Interruption::After));
+        setup.steps.interruption.set(interruption);
+        let _ = interrupt(|| setup.run(&[album]));
+        setup.steps.interruption.set(None);
+        let (work, library) = (setup.target("work"), setup.target("music"));
+        give_up(&mut setup.index, &work, &library).unwrap();
+        let library = setup.files("music/Old");
+        for name in ["1.flac", "2.flac"].map(Path::new) {
+            let song = &library[name];
+            assert!([&old[name], &retagged()[name]].contains(&song), "{steps}");
+        }
+    }
+}

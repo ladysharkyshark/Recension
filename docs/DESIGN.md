@@ -226,9 +226,10 @@ A test stops an import before and after every single step.
 Converted songs lose the pictures inside of them, because the cover is a file. Songs that
 aren't converted keep theirs. There is no way to check the sound of lossy files.
 
-Edits to library files: clone the file, change the clone, rename over the original.
-On ZFS, cloning needs block cloning enabled; check
-`/sys/module/zfs/parameters/zfs_bclone_enabled`. Always fall back to a copy.
+Editing a song in the library works the same way, except for steps 9 and 10. The new
+version is renamed over the old one, so there's a complete song at any time. The old one
+keeps a second name in the hidden folder until the album is done, in case a step fails.
+It doesn't go to the trash, because its sound is still there.
 
 ## Lossy copy
 
