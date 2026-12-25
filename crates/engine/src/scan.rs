@@ -126,20 +126,36 @@ pub fn scan<F: Files>(
     files: &F,
     index: &mut Index,
     options: Options,
+    report: impl FnMut(Event),
+    cancel: &AtomicBool,
+) -> Result<Summary, Error> {
+    scan_folders(files, vec![PathBuf::new()], index, options, report, cancel)
+}
+
+/// Like [`scan`], but only looks at these folders. None may be inside of another.
+pub(crate) fn scan_folders<F: Files>(
+    files: &F,
+    folders: Vec<PathBuf>,
+    index: &mut Index,
+    options: Options,
     mut report: impl FnMut(Event),
     cancel: &AtomicBool,
 ) -> Result<Summary, Error> {
     let is_cancelled = || cancel.load(Ordering::Relaxed);
     let mut summary = Summary::default();
 
-    let found = list(files, &mut summary, &mut report, cancel).map_err(Error::NoLibrary)?;
+    let mut known = index.stamps()?;
+    known.retain(|path, _| folders.iter().any(|folder| path.starts_with(folder)));
+    let is_everything = folders.iter().any(|folder| folder.as_os_str().is_empty());
+    let found = list(files, folders, &mut summary, &mut report, cancel);
+    let found = found.map_err(Error::NoLibrary)?;
     let Some(found) = found else {
         summary.cancelled = true;
         return Ok(summary);
     };
     summary.files = found.len();
-    let mut known = index.stamps()?;
-    if found.is_empty() && summary.unreadable_folders.is_empty() && !known.is_empty() {
+    let is_empty = found.is_empty() && summary.unreadable_folders.is_empty();
+    if is_everything && is_empty && !known.is_empty() {
         return Err(Error::Empty);
     }
 
@@ -193,20 +209,20 @@ pub fn scan<F: Files>(
     Ok(summary)
 }
 
-/// Finds all files, folder by folder. Returns `None` if cancelled.
+/// Finds all files in `folders`, one after the other. Returns `None` if cancelled.
 ///
 /// This skips our unfinished files, and the trash, which some disks have in their top
-/// folder. An error means
-/// that not even the first folder can be read.
+/// folder. An error means that the top folder can't be read.
 pub(crate) fn list<F: Files>(
     files: &F,
+    mut folders: Vec<PathBuf>,
     summary: &mut Summary,
     report: &mut impl FnMut(Event),
     cancel: &AtomicBool,
 ) -> io::Result<Option<Vec<(PathBuf, Stamp)>>> {
     let mut found = Vec::new();
     // The next folder to list is the last one.
-    let mut folders = vec![PathBuf::new()];
+    folders.reverse();
     while let Some(folder) = folders.pop() {
         if cancel.load(Ordering::Relaxed) {
             return Ok(None);

@@ -398,6 +398,29 @@ mod mp3 {
 
     /// lofty would only keep the last one.
     #[test]
+    fn separates_musicians_from_what_they_play() {
+        for (value, role, name) in [
+            ("Rob (drums (drum set))", "drums (drum set)", "Rob"),
+            ("Rob (US) (drums)", "drums", "Rob (US)"),
+            (
+                "Rob (US) (drums (drum set))",
+                "drums (drum set)",
+                "Rob (US)",
+            ),
+            ("Rob b)", "", "Rob b)"),
+            ("Rob", "", "Rob"),
+        ] {
+            let mut tags = Tags::default();
+            tags.push("PERFORMER", value);
+            let new = retag(&song(b""), &tags).unwrap();
+            assert_eq!(all(&tags_of(&new), "PERFORMER"), [value]);
+            let frame = [role, "\0", name].concat();
+            let has_frame = new.windows(frame.len()).any(|it| it == frame.as_bytes());
+            assert!(has_frame, "{value}");
+        }
+    }
+
+    #[test]
     fn refuses_repeated_frames() {
         for frames in [
             [(b"TPE1", &b"\x03a"[..]), (b"TPE1", b"\x03b")],
@@ -455,6 +478,49 @@ mod mp3 {
         let new = retag(&file, &tags).unwrap();
         assert!(new.ends_with(&old));
         assert_eq!(all(&tags_of(&new), "TITLE"), ["new"]);
+    }
+
+    /// The old kind of tag has a place for each of these, and nothing says it's there.
+    fn old_tag() -> [u8; 128] {
+        let mut old = [0; 128];
+        old[..6].copy_from_slice(b"TAGold");
+        old[33..36].copy_from_slice(b"who");
+        old[93..97].copy_from_slice(b"2017");
+        old[97..101].copy_from_slice(b"nice");
+        old[126] = 7;
+        old[127] = 17; // Rock
+        old
+    }
+
+    #[test]
+    fn knows_the_year_in_the_old_kind_of_tag() {
+        let only_old = tags_of(&[song(b""), old_tag().to_vec()].concat());
+        assert_eq!(all(&only_old, "DATE"), ["2017"]);
+
+        let start = song(&id3(&[(b"TDRC", b"\x032017-05-19")]));
+        let file = [&start[..], &old_tag()].concat();
+        let mut tags = tags_of(&file);
+        assert_eq!(all(&tags, "DATE"), ["2017-05-19"]);
+        assert_eq!(all(&tags, "YEAR"), [""; 0]);
+        tags.set("ALBUM", ["new"]);
+        let after = tags_of(&retag(&file, &tags).unwrap());
+        assert_eq!(all(&after, "DATE"), ["2017-05-19"]);
+        assert_eq!(all(&after, "ALBUM"), ["new"]);
+    }
+
+    #[test]
+    fn removes_tags_from_the_old_kind_too() {
+        let sound = song(b"");
+        let file = [&sound[..], &old_tag()].concat();
+        let everything = tags_of(&file);
+        for name in ["TITLE", "ARTIST", "DATE", "COMMENT", "TRACKNUMBER", "GENRE"] {
+            let mut tags = everything.clone();
+            assert_eq!(all(&tags, name).len(), 1, "{name}");
+            tags.set(name, [""; 0]);
+            let new = retag(&file, &tags).unwrap();
+            assert_eq!(tags_of(&new), tags, "{name}");
+            assert!(new[..new.len() - 128].ends_with(&sound), "{name}");
+        }
     }
 
     #[test]
