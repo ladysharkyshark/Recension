@@ -6479,6 +6479,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "recension-web"
+version = "0.0.0"
+dependencies = [
+ "recension-core",
+ "thiserror 2.0.24",
+ "ureq",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"

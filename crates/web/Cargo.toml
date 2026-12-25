@@ -1,0 +1,15 @@
+[package]
+name = "recension-web"
+version = "0.0.0"
+edition = "2024"
+description = "Finds lyrics and covers online"
+repository = "https://github.com/ladysharkyshark/Recension"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+recension-core = { path = "../core" }
+thiserror = "2.0.24"
+ureq = { version = "3.6.0", default-features = false, features = ["gzip", "rustls"] }

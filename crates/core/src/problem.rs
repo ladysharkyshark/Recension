@@ -2,6 +2,7 @@
 
 use std::fmt;
 
+use crate::lyrics::has_timestamps;
 use crate::tags::{Key, Tags};
 use crate::track::Track;
 
@@ -168,34 +169,4 @@ fn missing_tags(tags: &Tags) -> impl Iterator<Item = Key> {
     [Key::Title, Key::Artist, Key::Album, Key::TrackNumber]
         .into_iter()
         .filter(|&key| tags.first(key).is_none())
-}
-
-/// Whether any line starts like `[01:23`. Lines like `[ar:Björk]` don't count.
-fn has_timestamps(lyrics: &str) -> bool {
-    lyrics.lines().any(|line| {
-        let Some((minutes, rest)) = line
-            .trim_start()
-            .strip_prefix('[')
-            .and_then(|line| line.split_once(':'))
-        else {
-            return false;
-        };
-        !minutes.is_empty()
-            && minutes.bytes().all(|b| b.is_ascii_digit())
-            && rest.starts_with(|c: char| c.is_ascii_digit())
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn recognizes_timestamps() {
-        assert!(has_timestamps("[ar:Björk]\n[00:12.34]Hello"));
-        assert!(has_timestamps("  [1:02] Hello"));
-        assert!(!has_timestamps("[ar:Björk]\nHello"));
-        assert!(!has_timestamps("[Chorus]\nHello"));
-        assert!(!has_timestamps("Meet me at 10:30"));
-    }
 }
