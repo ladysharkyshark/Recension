@@ -91,6 +91,7 @@ pub fn save_answers(folder: &Path) {
 /// The songs of that album, without a release ID.
 #[must_use]
 pub fn album(titles: &[&str]) -> Vec<Vec<u8>> {
+    let samples = [100, -100].repeat(44_100);
     let songs = titles.iter().enumerate().map(|(index, title)| {
         let tags = [
             format!("TITLE={title}"),
@@ -99,7 +100,7 @@ pub fn album(titles: &[&str]) -> Vec<Vec<u8>> {
             "ALBUM=Homogenic".to_owned(),
             format!("MUSICBRAINZ_RELEASEGROUPID={GROUP}"),
         ];
-        Flac::default().comments(tags).build()
+        Flac::default().comments(tags).sound(&samples).build()
     });
     songs.collect()
 }

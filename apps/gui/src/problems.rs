@@ -18,6 +18,16 @@ pub const fn title(kind: ProblemKind) -> &'static str {
     }
 }
 
+/// Whether the page that changes albums can do something about it.
+pub const fn can_fix(kind: ProblemKind) -> bool {
+    match kind {
+        ProblemKind::Lyrics | ProblemKind::Cover | ProblemKind::MusicBrainz | ProblemKind::Tags => {
+            true
+        }
+        ProblemKind::Format | ProblemKind::Unreadable => false,
+    }
+}
+
 /// Everything there is to fix about an album, short enough for its cover.
 pub fn summary(library: &Library, album: &Album) -> Option<SharedString> {
     match library.problem_kinds(album)[..] {

@@ -38,7 +38,7 @@ mod run;
 
 /// The width of covers in memory, in pixels. The largest one on a page has half as
 /// many, which looks sharp on most screens.
-const PICTURE: u32 = 280;
+pub const PICTURE: u32 = 280;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Step {
@@ -88,13 +88,13 @@ enum Work {
 
 /// How far an import is.
 #[derive(Default)]
-struct Progress {
+pub struct Progress {
     /// The position of the current album.
     album: usize,
     is_moving_in: bool,
     /// How many songs are ready.
-    done: usize,
-    total: usize,
+    pub done: usize,
+    pub total: usize,
 }
 
 /// How an import went.
@@ -666,8 +666,16 @@ fn plan_status(album: &Album, status: &Status) -> (SharedString, bool) {
 }
 
 impl Progress {
+    /// Before the first of this many songs.
+    pub fn new(total: usize) -> Self {
+        Self {
+            total,
+            ..Self::default()
+        }
+    }
+
     /// Returns whether it's still going.
-    fn follow(&mut self, running: &Running<RunEvent, Summary>) -> bool {
+    pub fn follow<T>(&mut self, running: &Running<RunEvent, T>) -> bool {
         loop {
             match running.events().try_recv() {
                 Ok(RunEvent::Preparing { album }) => {

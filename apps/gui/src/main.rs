@@ -16,6 +16,7 @@ mod artists;
 #[cfg(feature = "driver")]
 mod clicks;
 mod covers;
+mod edit;
 mod folder;
 mod import;
 mod info;

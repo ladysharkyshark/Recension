@@ -29,6 +29,7 @@ impl MainWindow {
             || self.lossy.is_busy()
             || self.releases.finding.is_some()
             || self.importing.is_busy()
+            || self.editing.is_busy()
     }
 
     pub fn change_setting(&mut self, change: &Change, window: &mut Window, cx: &mut Context<Self>) {
@@ -56,6 +57,7 @@ impl MainWindow {
                 apply_theme(self.engine.config().theme, window, cx);
                 if is_elsewhere {
                     self.importing.reset();
+                    self.editing.reset();
                     self.start_scan(cx);
                 }
                 self.update_import_settings();

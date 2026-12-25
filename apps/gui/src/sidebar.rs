@@ -22,6 +22,8 @@ pub enum Page {
     ToFix(ProblemKind),
     /// Not in the sidebar, because it's about one album.
     Release,
+    /// Only in the sidebar while something is open.
+    Edit,
     Import,
     LossyCopy,
     Settings,
@@ -35,6 +37,7 @@ impl Page {
             Self::Tracks => "Tracks",
             Self::ToFix(kind) => title(kind),
             Self::Release => "Release",
+            Self::Edit => "Edit",
             Self::Import => "Import",
             Self::LossyCopy => "Lossy copy",
             Self::Settings => "Settings",
@@ -56,6 +59,9 @@ impl MainWindow {
         .map(|(page, icon, count)| self.sidebar_item(page, count, cx).icon(icon));
         let footer = v_flex()
             .w_full()
+            .when(self.editing.is_open(), |footer| {
+                footer.child(self.footer_item("edit", Page::Edit, IconName::Pencil, cx))
+            })
             .child(
                 self.footer_item("import", Page::Import, IconName::Import, cx)
                     .children(self.importing.status().map(|status| {
