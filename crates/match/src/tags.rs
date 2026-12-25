@@ -14,6 +14,14 @@ use crate::release::{Artist, Release};
 /// The MusicBrainz ID of "Various Artists".
 const VARIOUS_ARTISTS: &str = "89ad4ac3-39f7-470e-963a-56509c546377";
 
+/// Our name for a tag, and an older one for the same thing. Players could show either
+/// one, so both can't say something different.
+const OLDER_NAMES: &[(&str, &str)] = &[
+    ("ALBUMARTIST", "ALBUM ARTIST"),
+    ("DATE", "YEAR"),
+    ("RELEASETYPE", "MEDIATYPE"),
+];
+
 /// A tag and its values.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Field {
@@ -30,7 +38,7 @@ pub struct Change {
     pub name: &'static str,
     /// What the file says. Empty if the tag is new.
     pub now: Vec<String>,
-    /// What the release says.
+    /// What the release says. Empty if the tag goes, because it's [`outdated`].
     pub after: Vec<String>,
 }
 
@@ -130,27 +138,41 @@ fn unique(values: impl Iterator<Item = String>) -> Vec<String> {
     unique
 }
 
-/// The fields that `tags` has other values for.
+/// Older names for the same things as `fields`, except for those that `is_kept` names.
+pub fn outdated(
+    fields: &[Field],
+    is_kept: impl Fn(&str) -> bool,
+) -> impl Iterator<Item = &'static str> {
+    let has = move |name| fields.iter().any(|field| field.name == name) && !is_kept(name);
+    let names = OLDER_NAMES.iter().filter(move |(ours, _)| has(ours));
+    names.map(|&(_, older)| older)
+}
+
+/// The fields that `tags` has other values for, and the tags that are [`outdated`] then.
+/// This includes changes to those that `is_kept` names.
 #[must_use]
-pub fn changes(tags: &Tags, fields: &[Field]) -> Vec<Change> {
-    let changes = fields.iter().map(|field| Change {
-        name: field.name,
-        now: tags.named(field.name).map(str::to_owned).collect(),
-        after: field.values.clone(),
-    });
-    changes
+pub fn changes(tags: &Tags, fields: &[Field], is_kept: impl Fn(&str) -> bool) -> Vec<Change> {
+    let change = |name, after| Change {
+        name,
+        now: tags.named(name).map(str::to_owned).collect(),
+        after,
+    };
+    let new = fields
+        .iter()
+        .map(|field| change(field.name, field.values.clone()));
+    let old = outdated(fields, is_kept).map(|name| change(name, Vec::new()));
+    new.chain(old)
         .filter(|change| change.now != change.after)
         .collect()
 }
 
-/// Puts the fields into `tags`, except for those that `is_kept` names. Everything
-/// that the release says nothing about stays.
+/// Puts the fields into `tags`, and removes what's [`outdated`] then, except for those
+/// that `is_kept` names. Everything else that the release says nothing about stays.
 pub fn apply(tags: &mut Tags, fields: &[Field], is_kept: impl Fn(&str) -> bool) {
     for field in fields.iter().filter(|field| !is_kept(field.name)) {
         tags.set(field.name, field.values.iter().map(String::as_str));
-        // An older name for the same thing. Players could show either one.
-        if field.name == "ALBUMARTIST" {
-            tags.set("ALBUM ARTIST", [""; 0]);
-        }
+    }
+    for name in outdated(fields, &is_kept).filter(|name| !is_kept(name)) {
+        tags.set(name, [""; 0]);
     }
 }

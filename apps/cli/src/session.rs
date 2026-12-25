@@ -123,6 +123,7 @@ impl Session {
                 dry_run,
                 yes,
                 tags,
+                remove_tag,
                 give_up,
             } => {
                 self.library = None;
@@ -139,7 +140,7 @@ impl Session {
                 } else {
                     Mode::Ask
                 };
-                import::run(self, folder, mode, tags, out)?;
+                import::run(self, folder, mode, tags, &remove_tag, out)?;
             }
             Command::Config { change } => {
                 if let Some(change) = change {

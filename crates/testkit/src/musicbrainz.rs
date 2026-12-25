@@ -122,6 +122,7 @@ pub fn write_new_album(folder: &Path) {
             "ARTIST=Bjork".to_owned(),
             "ALBUM=Homogenic".to_owned(),
             format!("MUSICBRAINZ_RELEASEGROUPID={GROUP}"),
+            "Comment=from example.com".to_owned(),
         ];
         let song = Flac::default().comments(tags).sound(&samples);
         write(&format!("{index}.flac"), &song.build());

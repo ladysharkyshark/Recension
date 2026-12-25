@@ -37,6 +37,7 @@ pub fn run(
     folder: PathBuf,
     mode: Mode,
     all_tags: bool,
+    remove_tags: &[String],
     out: &mut impl Write,
 ) -> anyhow::Result<()> {
     let running = session.engine().open_import(vec![folder]);
@@ -48,6 +49,10 @@ pub fn run(
         bail!("stopped before importing anything");
     };
     import.albums = albums;
+    for album in &mut import.albums {
+        let names = remove_tags.iter().map(|name| name.to_ascii_uppercase());
+        album.removed = names.collect();
+    }
     for position in 0..import.albums.len() {
         output::album(out, position, &import.albums[position])?;
         if mode == Mode::Ask

@@ -69,8 +69,11 @@ pub enum Command {
         /// Show all new tags, not only those that replace others
         #[arg(long)]
         tags: bool,
+        /// Remove this tag from all songs, unless the release has it. Can be repeated
+        #[arg(long, value_name = "NAME")]
+        remove_tag: Vec<String>,
         /// Undo an interrupted import that can't be finished
-        #[arg(long, conflicts_with_all = ["folder", "dry_run", "yes", "tags"])]
+        #[arg(long, conflicts_with_all = ["folder", "dry_run", "yes", "tags", "remove_tag"])]
         give_up: bool,
     },
     /// Find out which MusicBrainz releases albums are

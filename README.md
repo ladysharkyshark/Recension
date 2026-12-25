@@ -28,7 +28,8 @@ recension import ~/Downloads/new            # asks before it does anything
 
 They get tags, credits and genres from MusicBrainz, lyrics from lrcmux, and a cover from
 the Cover Art Archive if they have none. High sample rates become 44.1 or 48 kHz. MP3s and
-other lossy songs only get new tags. Your files stay where they are, unless you run
+other lossy songs only get new tags. Tags that MusicBrainz doesn't know, like comments,
+stay unless you remove them with `--remove-tag`. Your files stay where they are, unless you run
 `recension config trash-originals true`.
 
 In the window, drop folders anywhere to get to the same steps, one page after the other.

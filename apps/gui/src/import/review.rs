@@ -123,7 +123,7 @@ impl MainWindow {
             .primary()
             .on_click(cx.listener(|this, _, _, cx| this.go_to_import_step(Step::Plan, cx)));
         let buttons = [self.back_button(Step::Match, cx), next];
-        let text = "Tags that the release doesn't have, like comments, are kept.";
+        let text = "Other tags of the album are kept, unless you remove them.";
         v_flex()
             .flex_1()
             .min_h_0()
@@ -344,7 +344,7 @@ impl MainWindow {
         } else {
             format!("Show {}", count(new, "new tag"))
         };
-        page.when(new > 0, |page| {
+        let page = page.when(new > 0, |page| {
             page.child(
                 h_flex().mt_4().child(
                     Button::new("show-new-tags")
@@ -356,8 +356,43 @@ impl MainWindow {
                         })),
                 ),
             )
-        })
-        .into_any_element()
+        });
+        let leftovers = album.leftovers();
+        if leftovers.is_empty() {
+            return page.into_any_element();
+        }
+        let leftovers = leftovers.into_iter().map(|tag| {
+            let is_removed = album.removed.contains(&tag.name);
+            let id = |what: &str| ElementId::Name(format!("{what}-{}", tag.name).into());
+            let after = if is_removed {
+                "Removed"
+            } else {
+                "Stays the same"
+            };
+            let now = tag.to_string();
+            let row = render_change(
+                id("leftover"),
+                printable(&tag.name).into(),
+                Some(&now),
+                after,
+                cx,
+            );
+            let button = Button::new(id("remove"))
+                .label(if is_removed { "Keep it" } else { "Remove" })
+                .ghost()
+                .disabled(self.importing.is_busy());
+            row.child(button.on_click(cx.listener(move |this, _, _, cx| {
+                let change = |album: &mut Album| {
+                    if !album.removed.remove(&tag.name) {
+                        album.removed.insert(tag.name.clone());
+                    }
+                };
+                this.change_import(change, cx);
+            })))
+        });
+        page.child(heading("Tags that the release doesn't have"))
+            .children(leftovers)
+            .into_any_element()
     }
 
     /// A tag that changes for all of these songs.
@@ -381,11 +416,12 @@ impl MainWindow {
         let after = match (is_kept, now.is_empty()) {
             (true, true) => "Stays empty",
             (true, false) => "Stays the same",
+            _ if after.is_empty() => "Removed",
             _ => &after,
         };
         let songs = songs.to_vec();
         let now = (!now.is_empty()).then_some(now.as_str());
-        render_change(id("tag"), name, now, after, cx)
+        render_change(id("tag"), name.into(), now, after, cx)
             .child(
                 Button::new(id("keep"))
                     .label(if is_kept { "Change it" } else { "Keep mine" })

@@ -153,6 +153,8 @@ fn keeps_whatever_the_release_does_not_know() {
         ("title", "sing"),
         ("Album Artist", "slowdive"),
         ("LABEL", "Mine"),
+        ("Year", "2006"),
+        ("MEDIATYPE", "Single"),
     ]);
     let fields = fields(&release(), &Credits::default(), Place { disc: 0, track: 1 });
     let mut after = before.clone();
@@ -163,6 +165,15 @@ fn keeps_whatever_the_release_does_not_know() {
     assert_eq!(named("TITLE"), ["Sing"]);
     assert_eq!(named("ALBUM ARTIST"), [""; 0]);
     assert_eq!(named("LABEL"), ["Mine"]);
+    assert_eq!(named("YEAR"), [""; 0]);
+    assert_eq!(named("MEDIATYPE"), [""; 0]);
+
+    // They're only outdated if there's something new.
+    for kept in ["DATE", "YEAR"] {
+        let mut after = before.clone();
+        apply(&mut after, &fields, |name| name == kept);
+        assert_eq!(after.named("YEAR").collect::<Vec<_>>(), ["2006"], "{kept}");
+    }
 }
 
 #[test]
@@ -170,12 +181,16 @@ fn shows_only_real_changes() {
     let fields = fields(&release(), &Credits::default(), Place { disc: 0, track: 1 });
     let mut tags = Tags::default();
     apply(&mut tags, &fields, |_| false);
-    assert_eq!(changes(&tags, &fields), []);
+    assert_eq!(changes(&tags, &fields, |_| false), []);
     tags.set("TITLE", ["sing"]);
     tags.set("ISRC", ["GB1"]);
-    let changes = changes(&tags, &fields);
+    tags.set("YEAR", ["2006"]);
+    let kept = changes(&tags, &fields, |name| name == "DATE");
+    assert!(kept.iter().all(|change| change.name != "YEAR"));
+    let changes = changes(&tags, &fields, |_| false);
     let names: Vec<_> = changes.iter().map(|change| change.name).collect();
-    assert_eq!(names, ["TITLE", "ISRC"]);
+    assert_eq!(names, ["TITLE", "ISRC", "YEAR"]);
+    assert_eq!(changes[2].after, [""; 0]);
     assert_eq!(changes[0].now, ["sing"]);
     assert_eq!(changes[1].after, ["GB1", "GB2"]);
 }

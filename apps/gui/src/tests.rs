@@ -870,6 +870,13 @@ fn imports_dropped_folders(cx: &mut TestAppContext) {
     assert_eq!(tester.label("tag-MEDIA-all"), "CD");
     tester.click("keep-ARTIST-all");
     assert_eq!(tester.label("tag-ARTIST-all"), "Stays the same");
+    tester.with(|window, cx| {
+        let down = ScrollDelta::Pixels(point(px(0.), px(-2000.)));
+        window.scroll("tag-ARTIST-all", down, cx);
+    });
+    assert_eq!(tester.label("leftover-COMMENT"), "Stays the same");
+    tester.click("remove-COMMENT");
+    assert_eq!(tester.label("leftover-COMMENT"), "Removed");
 
     // Going back doesn't forget anything.
     tester.click("import-back");
@@ -899,6 +906,7 @@ fn imports_dropped_folders(cx: &mut TestAppContext) {
     let tags = &track.unwrap().tags;
     assert_eq!(tags.first(Key::Artist), Some("Bjork"));
     assert_eq!(tags.first(Key::AlbumId), Some(SECOND));
+    assert_eq!(tags.named("COMMENT").next(), None);
     tester.click("import-to-albums");
     assert_eq!(tester.shelf(), ["Homogenic", "Dummy"]);
 }
