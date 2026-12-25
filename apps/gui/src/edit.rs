@@ -133,7 +133,7 @@ impl Editing {
             first_song: None,
             target: None,
             name: cx.new(|cx| InputState::new(window, cx).placeholder("Name, such as MOOD")),
-            values: cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 14)),
+            values: cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 10)),
             cover_file,
             lyrics_file,
             picture: None,
@@ -331,16 +331,6 @@ impl MainWindow {
     /// After any change to what would happen.
     fn update_edit(&mut self, cx: &mut Context<Self>) {
         self.editing.update_plan();
-        let songs = self.editing.songs().into_iter();
-        // The box is below its tag, which may be gone now.
-        if let Some(Target::Tag(name)) = &self.editing.target
-            && let Some(album) = self.editing.current()
-            && !songs
-                .map(|song| album.tags(song))
-                .any(|tags| tags.named(name).next().is_some())
-        {
-            self.editing.target = None;
-        }
         self.load_edit_picture(cx);
         cx.notify();
     }

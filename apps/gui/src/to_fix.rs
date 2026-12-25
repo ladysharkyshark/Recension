@@ -203,7 +203,7 @@ impl MainWindow {
         let label = match kind {
             ProblemKind::Lyrics => "Find lyrics",
             ProblemKind::Cover => "Find a cover",
-            ProblemKind::MusicBrainz => "Write the release's tags",
+            ProblemKind::MusicBrainz => "Get the release's tags",
             _ => "Fix the tags",
         };
         Button::new("fix-album")

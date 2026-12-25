@@ -75,26 +75,22 @@ impl MainWindow {
         });
         let has_question = album.open_question().is_some();
         let releases = has_question || editing.shows_releases && album.wants_release;
-        let tags = self.render_changed_tags(album, planned, cx);
-        let (first, second) = if editing.is_by_hand {
-            (Some(self.render_all_tags(album, cx)), Some(tags))
-        } else {
-            (Some(tags), None)
-        };
         let content = v_flex()
             .p_6()
             .gap_1()
             .text_sm()
             .child(self.render_edit_top(album, window, cx))
             .when(releases, |page| page.child(self.render_releases(album, cx)))
-            .when(self.shows(album, ProblemKind::Cover), |page| {
-                page.child(self.render_edit_cover(album, cx))
+            .when(editing.is_by_hand, |page| {
+                page.child(self.render_all_tags(album, cx))
             })
             .when(self.shows(album, ProblemKind::Lyrics), |page| {
                 page.child(self.render_edit_lyrics(album, cx))
             })
-            .children(first)
-            .children(second)
+            .when(self.shows(album, ProblemKind::Cover), |page| {
+                page.child(self.render_edit_cover(album, cx))
+            })
+            .child(self.render_changed_tags(album, planned, cx))
             .child(render_files(planned, cx));
         page.child(
             h_flex()
@@ -110,6 +106,7 @@ impl MainWindow {
                         .child(div().size_full().child(content).overflow_y_scrollbar()),
                 ),
         )
+        .children(self.render_typing(album, cx))
         .child(self.render_edit_buttons(cx))
         .into_any_element()
     }
@@ -520,13 +517,6 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let songs = album.found.songs.iter().enumerate().map(|(index, song)| {
-            let editor = (self.editing.target == Some(Target::Lyrics(index))).then(|| {
-                self.render_typing(
-                    format!("Lyrics of {}", song_title(album, index)),
-                    "With timestamps like [00:12.34], players can follow them.",
-                    cx,
-                )
-            });
             let new = album.lyrics.get(&index);
             let old = song.lyrics.text().filter(|text| !text.is_empty());
             let status = match (new.map(String::as_str), old) {
@@ -539,7 +529,7 @@ impl MainWindow {
             };
             let id = |what: &str| ElementId::Name(format!("{what}-lyrics-{index}").into());
             let is_new = new.is_some();
-            let row = row(id("song"), status, cx)
+            row(id("song"), status, cx)
                 .child(div().flex_1().min_w_0().truncate().child(format!(
                     "{}. {}",
                     index + 1,
@@ -579,85 +569,82 @@ impl MainWindow {
                                 this.change_edit(change, cx);
                             })),
                     )
-                });
-            v_flex().child(row).children(editor)
+                })
         });
         v_flex().child(heading("Lyrics")).children(songs)
     }
 
-    /// The box for values or lyrics.
-    fn render_typing(
-        &self,
-        title: String,
-        hint: &'static str,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// The songs that the tags are for.
+    fn edited_songs(&self, album: &Album) -> String {
+        let song = self.editing.song.map(|song| song_title(album, song));
+        song.unwrap_or_else(|| "all songs".to_owned())
+    }
+
+    /// The box for values or lyrics, which is always in sight.
+    fn render_typing(&self, album: &Album, cx: &mut Context<Self>) -> Option<AnyElement> {
         let editing = &self.editing;
+        let which = self.edited_songs(album);
+        let title = match editing.target.as_ref()? {
+            Target::Tag(name) => format!("{} of {which}", printable(name)),
+            Target::NewTag => format!("New tag for {which}"),
+            Target::Lyrics(song) => format!("Lyrics of {}", song_title(album, *song)),
+        };
         let is_lyrics = matches!(editing.target, Some(Target::Lyrics(_)));
+        let hint = if is_lyrics {
+            "With timestamps like [00:12.34], players can follow them."
+        } else {
+            "One value per line."
+        };
         let name = (editing.target == Some(Target::NewTag))
             .then(|| Input::new(&editing.name).id("tag-name"));
-        v_flex()
-            .my_2()
-            .p_4()
+        let file = is_lyrics.then(|| {
+            h_flex()
+                .gap_3()
+                .child(div().flex_none().child("Read a file"))
+                .child(
+                    div()
+                        .flex_1()
+                        .max_w(px(520.))
+                        .child(editing.lyrics_file.clone()),
+                )
+        });
+        let finish = Button::new("finish-typing")
+            .label("Use this")
+            .primary()
+            .on_click(cx.listener(|this, _, _, cx| this.finish_typing(cx)));
+        let stop = Button::new("stop-typing")
+            .label("Never mind")
+            .outline()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.editing.target = None;
+                this.editing.error = None;
+                cx.notify();
+            }));
+        let hint = div()
+            .flex_1()
+            .text_color(cx.theme().muted_foreground)
+            .child(hint);
+        let page = v_flex()
+            .flex_none()
+            .px_6()
+            .py_4()
             .gap_3()
-            .rounded(px(8.))
-            .border_1()
+            .text_sm()
+            .border_t_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().muted)
             .child(div().font_semibold().child(title))
             .children(name)
-            .child(
-                div()
-                    .id("values")
-                    .test_support()
-                    .child(Textarea::new(&editing.values)),
-            )
-            .child(div().text_color(cx.theme().muted_foreground).child(hint))
-            .when(is_lyrics, |page| {
-                page.child(
-                    h_flex()
-                        .gap_3()
-                        .child(div().flex_none().child("Read a file"))
-                        .child(
-                            div()
-                                .flex_1()
-                                .max_w(px(520.))
-                                .child(editing.lyrics_file.clone()),
-                        ),
-                )
-            })
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        Button::new("finish-typing")
-                            .label("Use this")
-                            .primary()
-                            .on_click(cx.listener(|this, _, _, cx| this.finish_typing(cx))),
-                    )
-                    .child(
-                        Button::new("stop-typing")
-                            .label("Never mind")
-                            .outline()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.editing.target = None;
-                                this.editing.error = None;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .into_any_element()
+            .child(Textarea::new(&editing.values))
+            .children(file)
+            .child(h_flex().gap_2().child(hint).child(stop).child(finish));
+        Some(page.into_any_element())
     }
 
     /// Every tag of all songs, or of one.
     fn render_all_tags(&self, album: &Album, cx: &mut Context<Self>) -> AnyElement {
         let editing = &self.editing;
-        let hint = "One value per line.";
-        let which = editing
-            .song
-            .map_or_else(|| "all songs".to_owned(), |song| song_title(album, song));
-        let new_tag = (editing.target == Some(Target::NewTag))
-            .then(|| self.render_typing(format!("New tag for {which}"), hint, cx));
+        let which = self.edited_songs(album);
         let songs = editing.songs().into_iter();
         let songs: Vec<_> = songs.map(|song| album.tags(song)).collect();
         let mut names: Vec<String> = Vec::new();
@@ -675,11 +662,8 @@ impl MainWindow {
             let value = shared_values(&songs, &name);
             let value = value.map_or_else(|| DIFFERENT.to_owned(), |it| printable(&it.join("; ")));
             let id = |what: &str| ElementId::Name(format!("{what}-{name}").into());
-            let is_open = matches!(&editing.target, Some(Target::Tag(open)) if *open == name);
-            let editor = is_open
-                .then(|| self.render_typing(format!("{} of {which}", printable(&name)), hint, cx));
             let to_edit = name.clone();
-            let row = row(id("value"), value.clone(), cx)
+            row(id("value"), value.clone(), cx)
                 .child(
                     div()
                         .w(px(200.))
@@ -709,8 +693,7 @@ impl MainWindow {
                             let change = |album: &mut Album| drop(album.set_tag(songs, &name, &[]));
                             this.change_edit(change, cx);
                         })),
-                );
-            v_flex().child(row).children(editor)
+                )
         });
         let rows: Vec<_> = rows.collect();
         v_flex()
@@ -732,7 +715,6 @@ impl MainWindow {
                             })),
                     ),
             )
-            .children(new_tag)
             .children(rows)
             .into_any_element()
     }

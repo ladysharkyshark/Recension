@@ -1191,11 +1191,7 @@ fn edits_by_hand(cx: &mut TestAppContext) {
     tester.click("finish-typing");
     assert_eq!(tester.label("value-MOOD"), "Trip-Hop; Downtempo");
 
-    // The box for a tag goes with it.
-    tester.click("edit-ARTIST");
-    assert!(tester.has("finish-typing"));
     tester.click("remove-ARTIST");
-    assert!(!tester.has("finish-typing"));
     assert_eq!(tester.label("tag-ARTIST-all"), "Removed");
     tester.click("keep-ARTIST-all");
     assert_eq!(tester.label("value-ARTIST"), "Portishead");
