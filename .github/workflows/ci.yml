@@ -4,6 +4,11 @@ on:
     branches: [master]
   pull_request:
 
+# A new push cancels the outdated run on the same branch or pull request.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
