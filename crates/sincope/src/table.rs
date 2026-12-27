@@ -206,7 +206,10 @@ impl<const UP: usize, const DOWN: usize> Spectrum<UP, DOWN> {
     /// The largest power of two that keeps both short enough.
     const BLOCK: usize = {
         let longest = fft::LONGEST / if UP > DOWN { UP } else { DOWN };
-        assert!(longest >= 16, "the ratio is too complicated for an FFT");
+        assert!(
+            longest >= 16,
+            "the ratio is too complicated for an FFT. In `convert!`, leave out `sharp`"
+        );
         1 << longest.ilog2()
     };
 

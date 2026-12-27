@@ -108,6 +108,7 @@ pub struct Profile {
 
 /// The highest frequency to keep.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
 pub enum Passband {
     /// The same for all rates.
     Hz(f64),
@@ -120,6 +121,7 @@ pub enum Passband {
 /// Changing the rate mirrors frequencies around the lower rate's Nyquist
 /// frequency. From 96 to 48 kHz, 25 kHz comes out as 23 kHz.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Folding {
     /// Above the passband. That gives the filter twice as much room.
     AbovePassband,
