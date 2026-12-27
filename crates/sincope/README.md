@@ -62,14 +62,12 @@ let mut resampler = Resampler::<44_100, 48_000, LowLatency>::new();
 
 ## Speed
 
-This is the time for one minute of mono audio on one core of a Ryzen 7 7840HS. soxr is set to about the same steepness:
+This is the time for one minute of mono audio on one core of a Ryzen 7 7840HS, in chunks of 4096 samples. soxr is set to about the same steepness:
 
 | | sincope | soxr 0.1.3 |
 |---|---|---|
-| 44.1 to 48 kHz | 5.3 ms | 16.3 ms |
-| 96 to 48 kHz | 8.2 ms | 13.7 ms |
-
-More in [the measurements](docs/from-dasp-fixed.md#speed-next-to-soxr).
+| 44.1 to 48 kHz | 5.7 ms | 14.7 ms |
+| 96 to 48 kHz | 8.3 ms | 11.0 ms |
 
 ### Why it can be faster than soxr
 
