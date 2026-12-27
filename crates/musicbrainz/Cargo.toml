@@ -10,8 +10,8 @@ publish = false
 workspace = true
 
 [dependencies]
-musicbrainz-api = { version = "0.5.7", features = ["cross-process"] }
-musicbrainz-api-ureq = "0.2.2"
+musicbrainz-api = { version = "0.5.10", features = ["cross-process"] }
+musicbrainz-api-ureq = "0.2.3"
 recension-match = { path = "../match" }
 rusqlite = { version = "0.44.0", features = ["bundled", "fallible_uint"] }
 serde = { version = "1.0.230", features = ["derive"] }

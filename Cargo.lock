@@ -4642,8 +4642,9 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "musicbrainz-api"
-version = "0.5.7"
-source = "git+https://github.com/ladysharkyshark/musicbrainz-api?rev=228d33d9f9b2139c87054d5c06d13c35bba58e22#228d33d9f9b2139c87054d5c06d13c35bba58e22"
+version = "0.5.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bf721a5a4adb2219da0ad984f9a3b9e0350d632e1c1f32e35a9a00701c38485c"
 dependencies = [
  "fs4",
  "libc",
@@ -4657,9 +4658,9 @@ dependencies = [
 
 [[package]]
 name = "musicbrainz-api-ureq"
-version = "0.2.2"
+version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "286e133eaf4a902a17f473c42eef121755b135c9c9d86817ebd4b1a974c29662"
+checksum = "b3a17634c534b66798ac1d8b3128be4be4cbb3ca1060c8594a76c87630c9072d"
 dependencies = [
  "musicbrainz-api",
  "ureq",
