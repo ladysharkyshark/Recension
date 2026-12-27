@@ -49,6 +49,11 @@
 #[cfg(any(test, feature = "std"))]
 extern crate std;
 
+// Runs the examples in the readme as tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
+
 mod channels;
 pub mod convert;
 mod fft;

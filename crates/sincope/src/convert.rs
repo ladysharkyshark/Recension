@@ -3,12 +3,12 @@
 //! [`Resampler`] picks the stages and filters for you, when your program
 //! compiles. Asking for a conversion that doesn't exist is a compile error.
 //!
-//! | From | To |
-//! |---|---|
-//! | 44.1 kHz | 48 kHz |
-//! | 48, 88.2 or 176.4 kHz | 44.1 kHz |
-//! | 96 or 192 kHz | 48 kHz |
-//! | 48 kHz | 16 kHz, for speech, with [`Full`] only |
+//! | From | To | |
+//! |---|---|---|
+//! | 44.1, 96 or 192 kHz | 48 kHz | |
+//! | 48, 88.2 or 176.4 kHz | 44.1 kHz | |
+//! | 88.2 or 176.4 kHz | 48 kHz | [`Full`] only |
+//! | 48 kHz | 16 kHz | [`Full`] only, for speech |
 //!
 //! For others, see [`convert!`](crate::convert!).
 

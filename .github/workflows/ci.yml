@@ -32,6 +32,13 @@ jobs:
       - run: cargo doc --workspace --no-deps
       - name: sincope builds without an operating system
         run: cargo build -p sincope --no-default-features --target thumbv7em-none-eabihf
+      - name: sincope works with the oldest Rust version it promises
+        run: |
+          rust=$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "sincope").rust_version')
+          rustup toolchain install "$rust" --profile minimal
+          cargo "+$rust" build -p sincope
+      - name: sincope builds from its package
+        run: cargo package -p sincope
       - name: The diagrams match the code
         run: cargo run -p sincope --example figures && git diff --exit-code crates/sincope/docs/figures
 
