@@ -1,6 +1,6 @@
 # Changelog
 
-Until 1.0, a new minor version (0.2) can break existing code, and a new patch version (0.1.1) can't.
+Until 1.0.0, a new minor version (0.2) can break existing code, and a new patch version (0.1.1) can't.
 
 ## 0.1.0
 

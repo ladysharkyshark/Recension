@@ -71,6 +71,18 @@ This is the time for one minute of mono audio on one core of a Ryzen 7 7840HS. s
 
 More in [the measurements](docs/from-dasp-fixed.md#speed-next-to-soxr).
 
+### Why it can be faster than soxr
+
+sincope solves a smaller problem. 44.1 to 48 kHz is exactly 147 to 160, so 2352 input samples last as long as 2560 output samples. sincope takes the FFT of one length, applies the filter, and goes back with the other length. That changes the rate and filters in one step.
+
+soxr also has to handle ratios where no such pair of lengths exists. So it uses a more general route for 44.1 to 48 kHz: an FFT that doubles the rate, and then a polyphase filter. For 96 to 48 kHz, it only needs FFTs too, and the difference is smaller.
+
+[soxr](https://sourceforge.net/projects/soxr/) can also do things that sincope can't:
+
+- Convert between any two rates, chosen at run time, or changing while playing
+- Work in `f64`, for more precision than `f32` can hold
+- Use filters that aren't symmetric, such as minimum phase
+
 ## Features
 
 - `std` (on by default): uses AVX2 if the CPU has it. Without it, the crate needs no standard library, and AVX2 is only used if you compile for it.
@@ -81,7 +93,6 @@ It needs Rust 1.98 or newer.
 
 - [The maths](docs/maths.md), with diagrams
 - [Design](docs/design.md): the layers, and what was decided
-- [Compared with the original](docs/from-dasp-fixed.md): what stayed and what changed from the interpolator this grew out of, in a fork of [dasp](https://github.com/RustAudio/dasp)
 
 ## Benchmarks
 
